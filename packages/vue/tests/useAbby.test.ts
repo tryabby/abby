@@ -7,6 +7,7 @@ import { mount } from "@vue/test-utils";
 import { describe, expect, it, vi } from "vitest";
 import { defineComponent, h, nextTick } from "vue";
 import { createAbby } from "../src";
+import { isDevEnvironment } from "../src/createAbby";
 
 const mockInitialData: AbbyDataResponse = {
   tests: [
@@ -253,7 +254,60 @@ describe("@tryabby/vue composables", () => {
     expect(origUnmount).toHaveBeenCalledTimes(1);
   });
 
-  it("hides devtools when process is unavailable unless dangerouslyForceShow is set", async () => {
+  it("returns type defaults when remoteConfig snapshot omits a key without fallback settings", async () => {
+    const { AbbyProvider, useRemoteConfig } = createAbby({
+      projectId: "proj-vue-rc-default",
+      environments: ["prod"],
+      currentEnvironment: "prod",
+      remoteConfig: {
+        heroTitle: "String",
+        maxItems: "Number",
+        layout: "JSON",
+      },
+    });
+
+    const Consumer = defineComponent({
+      setup() {
+        const title = useRemoteConfig("heroTitle");
+        const maxItems = useRemoteConfig("maxItems");
+        const layout = useRemoteConfig("layout");
+        return () =>
+          h(
+            "div",
+            `${JSON.stringify(title.value)}|${maxItems.value}|${JSON.stringify(layout.value)}`
+          );
+      },
+    });
+
+    const wrapper = mount(AbbyProvider, {
+      props: {
+        initialData: { tests: [], flags: [], remoteConfig: [] },
+      },
+      slots: { default: () => h(Consumer) },
+    });
+    await nextTick();
+    expect(wrapper.text()).toBe('""|0|{}');
+  });
+
+  it("hides devtools outside development unless dangerouslyForceShow is set", async () => {
+    expect(isDevEnvironment({ nodeEnv: undefined, metaEnv: undefined })).toBe(
+      false
+    );
+    expect(
+      isDevEnvironment({
+        nodeEnv: undefined,
+        metaEnv: { MODE: "production", DEV: false },
+      })
+    ).toBe(false);
+    expect(
+      isDevEnvironment({
+        nodeEnv: undefined,
+        metaEnv: { MODE: "development", DEV: true },
+      })
+    ).toBe(true);
+    expect(isDevEnvironment({ nodeEnv: "production" })).toBe(false);
+    expect(isDevEnvironment({ nodeEnv: "development" })).toBe(true);
+
     const { withDevtools } = createAbby({
       projectId: "proj-vue-devtools",
       environments: ["prod"],
@@ -263,8 +317,8 @@ describe("@tryabby/vue composables", () => {
     const destroyFn = vi.fn();
     const factory = { create: vi.fn(() => destroyFn) };
 
-    const origProcess = globalThis.process;
-    vi.stubGlobal("process", undefined);
+    const origNodeEnv = process.env.NODE_ENV;
+    process.env.NODE_ENV = "production";
     try {
       const HiddenDevtools = withDevtools(factory);
       mount(HiddenDevtools);
@@ -280,7 +334,7 @@ describe("@tryabby/vue composables", () => {
       w.unmount();
       expect(destroyFn).toHaveBeenCalledTimes(1);
     } finally {
-      vi.stubGlobal("process", origProcess);
+      process.env.NODE_ENV = origNodeEnv;
     }
   });
 });

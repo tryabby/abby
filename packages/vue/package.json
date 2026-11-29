@@ -17,7 +17,7 @@
     "build": "tsup src/index.ts",
     "dev": "pnpm run build --watch",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run --typecheck"
+    "test": "pnpm --filter @tryabby/core build && vitest run --typecheck"
   },
   "homepage": "https://docs.tryabby.com",
   "keywords": ["abby", "vue", "nuxt", "ab-testing", "feature-flags", "remote-config"],

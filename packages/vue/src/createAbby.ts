@@ -65,13 +65,23 @@ export type withDevtoolsFunction = (
   }
 ) => DefineComponent;
 
-const isDevEnvironment = (): boolean => {
-  if (typeof process !== "undefined" && process.env?.NODE_ENV) {
-    return process.env.NODE_ENV === "development";
+export const isDevEnvironment = (env?: {
+  nodeEnv?: string;
+  metaEnv?: { DEV?: boolean; MODE?: string };
+}): boolean => {
+  const nodeEnv =
+    env !== undefined
+      ? env.nodeEnv
+      : typeof process !== "undefined"
+        ? process.env?.NODE_ENV
+        : undefined;
+  if (nodeEnv) {
+    return nodeEnv === "development";
   }
-  const metaEnv = (
-    import.meta as { env?: { DEV?: boolean; MODE?: string } }
-  ).env;
+  const metaEnv =
+    env !== undefined
+      ? env.metaEnv
+      : (import.meta as { env?: { DEV?: boolean; MODE?: string } }).env;
   if (metaEnv) {
     if (typeof metaEnv.MODE === "string") {
       return metaEnv.MODE === "development";

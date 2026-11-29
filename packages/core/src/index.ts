@@ -496,6 +496,11 @@ export class Abby<
           RemoteConfig[RemoteConfigName]
         >;
       }
+
+      const configuredType = this._cfg.remoteConfig?.[key];
+      return (
+        configuredType ? getDefaultRemoteConfigValue(configuredType) : ""
+      ) as RemoteConfigValueStringToType<RemoteConfig[RemoteConfigName]>;
     }
 
     this.log("getRemoteConfig() => storedValue:", storedValue);
