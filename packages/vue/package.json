@@ -16,7 +16,8 @@
   "scripts": {
     "build": "tsup src/index.ts",
     "dev": "pnpm run build --watch",
-    "test": "vitest run"
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run --typecheck"
   },
   "homepage": "https://docs.tryabby.com",
   "keywords": ["abby", "vue", "nuxt", "ab-testing", "feature-flags", "remote-config"],
@@ -30,7 +31,6 @@
     "js-cookie": "^3.0.5"
   },
   "devDependencies": {
-    "@tryabby/devtools": "workspace:*",
     "@types/js-cookie": "^3.0.3",
     "@vue/test-utils": "^2.4.6",
     "jsdom": "^20.0.3",

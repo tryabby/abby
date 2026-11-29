@@ -7,10 +7,10 @@ import {
   HttpService,
   type RemoteConfigValueString,
   type RemoteConfigValueStringToType,
+  type StorageServiceOptions,
   type ValidatorType,
 } from "@tryabby/core";
 import type { Infer } from "@tryabby/core/validation";
-import type { AbbyDevtoolProps, DevtoolsFactory } from "@tryabby/devtools";
 import {
   type App,
   type ComputedRef,
@@ -41,16 +41,47 @@ export type ABTestReturnValue<Lookup, TestVariant> = Lookup extends undefined
     ? Lookup[TestVariant]
     : never;
 
+export type UseAbbyVariantValue<Lookup, TestVariant> = Lookup extends undefined
+  ? TestVariant | ""
+  : ABTestReturnValue<Lookup, TestVariant> | undefined;
+
 export type AbbyPluginOptions = {
   initialData?: AbbyDataResponse;
 };
 
+export type AbbyDevtoolProps = {
+  abby: Abby<any, any, any, any, any, any, any>;
+  [key: string]: unknown;
+};
+
+export type AbbyDevtoolsFactory = {
+  create: (props: AbbyDevtoolProps) => () => void;
+};
+
 export type withDevtoolsFunction = (
-  factory: DevtoolsFactory,
-  props: Omit<AbbyDevtoolProps, "abby"> & {
+  factory: AbbyDevtoolsFactory,
+  props?: Omit<AbbyDevtoolProps, "abby"> & {
     dangerouslyForceShow?: boolean;
   }
 ) => DefineComponent;
+
+const isDevEnvironment = (): boolean => {
+  if (typeof process !== "undefined" && process.env?.NODE_ENV) {
+    return process.env.NODE_ENV === "development";
+  }
+  const metaEnv = (
+    import.meta as { env?: { DEV?: boolean; MODE?: string } }
+  ).env;
+  if (metaEnv) {
+    if (typeof metaEnv.MODE === "string") {
+      return metaEnv.MODE === "development";
+    }
+    if (typeof metaEnv.DEV === "boolean") {
+      return metaEnv.DEV;
+    }
+  }
+  return false;
+};
 
 export function createAbby<
   const FlagName extends string,
@@ -89,10 +120,10 @@ export function createAbby<
         if (typeof window === "undefined") return null;
         return TestStorageService.get(abbyConfig.projectId, key);
       },
-      set: (key: string, value: any) => {
+      set: (key: string, value: string, options?: StorageServiceOptions) => {
         if (typeof window === "undefined" || config.cookies?.disableByDefault)
           return;
-        TestStorageService.set(abbyConfig.projectId, key, value);
+        TestStorageService.set(abbyConfig.projectId, key, value, options);
       },
     },
     {
@@ -141,9 +172,12 @@ export function createAbby<
       : abby.getProjectData();
     const dataRef = shallowRef<AbbyProjectData>(initial);
 
-    const unsubscribe = abby.subscribe((nextData) => {
-      dataRef.value = nextData;
-    });
+    const unsubscribe =
+      typeof window === "undefined"
+        ? () => {}
+        : abby.subscribe((nextData) => {
+            dataRef.value = nextData;
+          });
 
     const loadIfNeeded = () => {
       if (initialData || typeof window === "undefined") return;
@@ -198,11 +232,24 @@ export function createAbby<
       app.provide(abbyInjectionKey, dataRef);
       loadIfNeeded();
 
+      let cleanedUp = false;
+      const cleanup = () => {
+        if (cleanedUp) return;
+        cleanedUp = true;
+        unsubscribe();
+      };
+
       const appWithUnmount = app as App & {
         onUnmount?: (cb: () => void) => void;
       };
       if (typeof appWithUnmount.onUnmount === "function") {
-        appWithUnmount.onUnmount(unsubscribe);
+        appWithUnmount.onUnmount(cleanup);
+      } else if (typeof app.unmount === "function") {
+        const originalUnmount = app.unmount.bind(app);
+        app.unmount = () => {
+          cleanup();
+          return originalUnmount();
+        };
       }
     },
   };
@@ -210,15 +257,12 @@ export function createAbby<
   const useAbby = <
     K extends keyof Tests,
     TestVariant extends Tests[K]["variants"][number],
-    LookupValue = undefined,
-    const Lookup extends
-      | Record<TestVariant, LookupValue>
-      | undefined = undefined,
+    const Lookup extends Record<TestVariant, unknown> | undefined = undefined,
   >(
     name: K,
     lookupObject?: Lookup
   ): {
-    variant: ComputedRef<ABTestReturnValue<Lookup, TestVariant>>;
+    variant: ComputedRef<UseAbbyVariantValue<Lookup, TestVariant>>;
     onAct: () => void;
   } => {
     const dataRef = useAbbyData();
@@ -282,15 +326,14 @@ export function createAbby<
       });
     };
 
-    const variant = computed<ABTestReturnValue<Lookup, TestVariant>>(() => {
+    const variant = computed<UseAbbyVariantValue<Lookup, TestVariant>>(() => {
       const current = selectedVariant.value;
       if (lookupObject) {
-        return lookupObject[current as TestVariant] as ABTestReturnValue<
-          Lookup,
-          TestVariant
-        >;
+        return (
+          current ? lookupObject[current as TestVariant] : undefined
+        ) as UseAbbyVariantValue<Lookup, TestVariant>;
       }
-      return current as any;
+      return current as UseAbbyVariantValue<Lookup, TestVariant>;
     });
 
     return {
@@ -301,7 +344,10 @@ export function createAbby<
 
   const useFeatureFlag = (name: FlagName): ComputedRef<boolean> => {
     const dataRef = useAbbyData();
-    return computed(() => Boolean(dataRef.value.flags[name]?.value));
+    return computed(() => {
+      void dataRef.value;
+      return abby.getFeatureFlag(name);
+    });
   };
 
   const useFeatureFlags = (): ComputedRef<
@@ -311,7 +357,7 @@ export function createAbby<
     return computed(() =>
       (Object.keys(dataRef.value.flags) as Array<FlagName>).map((flagName) => ({
         name: flagName,
-        value: dataRef.value.flags[flagName].value,
+        value: abby.getFeatureFlag(flagName),
       }))
     );
   };
@@ -323,11 +369,12 @@ export function createAbby<
     remoteConfigName: T
   ): ComputedRef<RemoteConfigValueStringToType<Config>> => {
     const dataRef = useAbbyData();
-    return computed(
-      () =>
-        dataRef.value.remoteConfig[remoteConfigName]
-          ?.value as RemoteConfigValueStringToType<Config>
-    );
+    return computed(() => {
+      void dataRef.value;
+      return abby.getRemoteConfig(
+        remoteConfigName
+      ) as RemoteConfigValueStringToType<Config>;
+    });
   };
 
   const useRemoteConfigVariables = (): ComputedRef<
@@ -342,7 +389,7 @@ export function createAbby<
         (Object.keys(dataRef.value.remoteConfig) as Array<RemoteConfigName>).map(
           (configName) => ({
             name: configName,
-            value: dataRef.value.remoteConfig[configName].value,
+            value: abby.getRemoteConfig(configName),
           })
         ) as Array<{
           name: RemoteConfigName;
@@ -367,10 +414,7 @@ export function createAbby<
   const getABTestValue = <
     K extends keyof Tests,
     TestVariant extends Tests[K]["variants"][number],
-    LookupValue = undefined,
-    const Lookup extends
-      | Record<TestVariant, LookupValue>
-      | undefined = undefined,
+    const Lookup extends Record<TestVariant, unknown> | undefined = undefined,
   >(
     testName: K,
     lookupObject?: Lookup
@@ -390,15 +434,11 @@ export function createAbby<
         let destroy: (() => void) | null = null;
 
         onMounted(() => {
-          if (
-            !props?.dangerouslyForceShow &&
-            typeof process !== "undefined" &&
-            process.env.NODE_ENV !== "development"
-          ) {
+          if (!props?.dangerouslyForceShow && !isDevEnvironment()) {
             return;
           }
 
-          destroy = factory.create({ ...props, abby });
+          destroy = factory.create({ ...(props ?? {}), abby });
         });
 
         onUnmounted(() => {

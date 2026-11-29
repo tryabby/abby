@@ -12,7 +12,7 @@ describe("useAbby types", () => {
       "TimsText",
     ] as const;
 
-    const { AbbyProvider, useAbby, getVariants } = createAbby({
+    const { AbbyProvider, useAbby, getABTestValue, getVariants } = createAbby({
       environments: [""],
       currentEnvironment: "",
       projectId: "123",
@@ -26,17 +26,33 @@ describe("useAbby types", () => {
       readonly ["ONLY_ONE_VARIANT"]
     >();
 
+    expectTypeOf(
+      getABTestValue("test", { ONLY_ONE_VARIANT: 42 as const })
+    ).toEqualTypeOf<42>();
+
     const Child = defineComponent({
       setup() {
         const test1 = useAbby("test");
-        assertType<ComputedRef<"ONLY_ONE_VARIANT">>(test1.variant);
+        assertType<ComputedRef<"ONLY_ONE_VARIANT" | "">>(test1.variant);
         assertType<() => void>(test1.onAct);
 
         const test2 = useAbby("test2");
-        assertType<ComputedRef<(typeof test2Variants)[number]>>(test2.variant);
+        assertType<ComputedRef<(typeof test2Variants)[number] | "">>(
+          test2.variant
+        );
 
         const mapped = useAbby("test", { ONLY_ONE_VARIANT: 42 as const });
-        assertType<ComputedRef<42>>(mapped.variant);
+        assertType<ComputedRef<42 | undefined>>(mapped.variant);
+
+        const mappedStrings = useAbby("test2", {
+          SimonsText: "a",
+          MatthiasText: "b",
+          TomsText: "c",
+          TimsText: "d",
+        });
+        assertType<ComputedRef<"a" | "b" | "c" | "d" | undefined>>(
+          mappedStrings.variant
+        );
 
         return () => h("div");
       },
@@ -109,7 +125,7 @@ describe("useRemoteConfig types", () => {
         const j = useRemoteConfig("jsonRc");
         expectTypeOf(s).toEqualTypeOf<ComputedRef<string>>();
         expectTypeOf(n).toEqualTypeOf<ComputedRef<number>>();
-        expectTypeOf(j).toEqualTypeOf<ComputedRef<Record<string, any>>>();
+        expectTypeOf(j).toEqualTypeOf<ComputedRef<Record<string, unknown>>>();
         return () => h("div");
       },
     });

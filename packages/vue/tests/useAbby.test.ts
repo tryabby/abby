@@ -180,4 +180,107 @@ describe("@tryabby/vue composables", () => {
 
     expect(() => mount(Orphan)).toThrow(/AbbyProvider|AbbyPlugin/);
   });
+
+  it("resolves configured fallbackValues when snapshot omits a flag or remote config key", async () => {
+    const { AbbyPlugin, useFeatureFlag, useRemoteConfig } = createAbby({
+      projectId: "proj-vue-fallback",
+      environments: ["prod"],
+      currentEnvironment: "prod",
+      flags: ["missingFlag"],
+      remoteConfig: {
+        missingTitle: "String",
+      },
+      settings: {
+        flags: {
+          fallbackValues: { missingFlag: true },
+        },
+        remoteConfig: {
+          fallbackValues: { missingTitle: "Fallback Hero" },
+        },
+      },
+    });
+
+    const Consumer = defineComponent({
+      setup() {
+        const flag = useFeatureFlag("missingFlag");
+        const title = useRemoteConfig("missingTitle");
+        return () =>
+          h("div", { "data-testid": "fb" }, `${flag.value}:${title.value}`);
+      },
+    });
+
+    const wrapper = mount(Consumer, {
+      global: {
+        plugins: [
+          [
+            AbbyPlugin,
+            { initialData: { tests: [], flags: [], remoteConfig: [] } },
+          ],
+        ],
+      },
+    });
+
+    await nextTick();
+    expect(wrapper.find('[data-testid="fb"]').text()).toBe(
+      "true:Fallback Hero"
+    );
+  });
+
+  it("cleans up subscription on app.unmount() even when app.onUnmount is unavailable (Vue 3.3/3.4)", () => {
+    const { AbbyPlugin, __abby__ } = createAbby({
+      projectId: "proj-vue-unmount",
+      environments: ["prod"],
+      currentEnvironment: "prod",
+      flags: ["newNavbar"],
+    });
+
+    const unsubSpy = vi.fn();
+    vi.spyOn(__abby__, "subscribe").mockReturnValue(unsubSpy);
+
+    const origUnmount = vi.fn();
+    const fakeApp: any = {
+      provide: vi.fn(),
+      unmount: origUnmount,
+    };
+
+    AbbyPlugin.install?.(fakeApp, {
+      initialData: { tests: [], flags: [], remoteConfig: [] },
+    });
+    expect(unsubSpy).not.toHaveBeenCalled();
+
+    fakeApp.unmount();
+    expect(unsubSpy).toHaveBeenCalledTimes(1);
+    expect(origUnmount).toHaveBeenCalledTimes(1);
+  });
+
+  it("hides devtools when process is unavailable unless dangerouslyForceShow is set", async () => {
+    const { withDevtools } = createAbby({
+      projectId: "proj-vue-devtools",
+      environments: ["prod"],
+      currentEnvironment: "prod",
+    });
+
+    const destroyFn = vi.fn();
+    const factory = { create: vi.fn(() => destroyFn) };
+
+    const origProcess = globalThis.process;
+    vi.stubGlobal("process", undefined);
+    try {
+      const HiddenDevtools = withDevtools(factory);
+      mount(HiddenDevtools);
+      await nextTick();
+      expect(factory.create).not.toHaveBeenCalled();
+
+      const ForcedDevtools = withDevtools(factory, {
+        dangerouslyForceShow: true,
+      });
+      const w = mount(ForcedDevtools);
+      await nextTick();
+      expect(factory.create).toHaveBeenCalledTimes(1);
+      w.unmount();
+      expect(destroyFn).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.stubGlobal("process", origProcess);
+    }
+  });
 });

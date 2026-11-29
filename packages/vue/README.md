@@ -89,3 +89,5 @@ export default defineNuxtPlugin((nuxtApp) => {
   nuxtApp.vueApp.use(AbbyPlugin);
 });
 ```
+
+> **SSR note:** A module-level `createAbby(...)` instance exported from `~/abby` is shared across server requests in Node/Nitro. This works for anonymous/static evaluations, but if your app uses per-request user targeting with `updateUserProperties(...)`, create a fresh `createAbby(...)` instance per request inside `defineNuxtPlugin` so user state is not shared across requests.
