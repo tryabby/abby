@@ -17,7 +17,7 @@
     "build": "tsup src/index.ts",
     "dev": "pnpm run build --watch",
     "typecheck": "tsc --noEmit",
-    "test": "pnpm --filter @tryabby/core build && vitest run --typecheck"
+    "test": "node -e \"const fs=require('fs'),cp=require('child_process');const req=['../core/dist/index.mjs','../core/dist/index.js','../core/dist/index.d.ts'];if(!req.every(p=>fs.existsSync(p)))cp.execSync('pnpm --filter @tryabby/core build',{stdio:'inherit'})\" && vitest run --typecheck"
   },
   "homepage": "https://docs.tryabby.com",
   "keywords": ["abby", "vue", "nuxt", "ab-testing", "feature-flags", "remote-config"],
