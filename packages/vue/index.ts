@@ -1,4 +1,4 @@
-import { createApp, defineComponent, h, ref, onMounted, onBeforeUnmount } from 'vue'
+import { defineComponent, h, ref, provide, inject, onMounted, onBeforeUnmount } from 'vue'
 import { initAbby, AbbyClient, getVariant, getFeatureFlag, getRemoteConfig, trackAction } from '@tryabby/core'
 
 interface AbbyProviderProps {
@@ -7,10 +7,16 @@ interface AbbyProviderProps {
   apiKey: string
 }
 
+const ABBY_SYMBOL = Symbol('abbyClient')
+
 const AbbyProvider = defineComponent({
   name: 'AbbyProvider',
-  props: AbbyProviderProps,
-  setup(props) {
+  props: {
+    projectId: { type: String, required: true },
+    environmentId: { type: String, required: true },
+    apiKey: { type: String, required: true }
+  },
+  setup(props, { slots }) {
     const abbyClient = ref<AbbyClient | null>(null)
     
     onMounted(() => {
@@ -22,37 +28,63 @@ const AbbyProvider = defineComponent({
     })
     
     onBeforeUnmount(() => {
-      if (abbyClient.value) {
+      if (abbyClient.value && typeof abbyClient.value.destroy === 'function') {
         abbyClient.value.destroy()
       }
     })
+
+    provide(ABBY_SYMBOL, abbyClient)
     
-    return () => h('div', { style: { display: 'none' } })
+    return () => slots.default ? slots.default() : h('div')
   }
 })
 
-const useAbby = () => {
-  const abbyClient = ref<AbbyClient | null>(null)
-  
-  // In a real implementation, this would be retrieved from context
-  // For demonstration purposes, we'll use a mock implementation
+const useAbby = (experimentName?: string) => {
+  const abbyClient = inject<any>(ABBY_SYMBOL, ref(null))
   const variant = ref('control')
+  
+  onMounted(() => {
+    if (abbyClient.value && experimentName) {
+      const v = getVariant(abbyClient.value, experimentName)
+      if (v) variant.value = v
+    }
+  })
+
   const onAct = (action: string, data?: Record<string, any>) => {
-    // In a real implementation, this would call trackAction
-    console.log(`Tracking action: ${action}`, data)
+    if (abbyClient.value) {
+      trackAction(abbyClient.value, action, data)
+    } else {
+      console.log(`Tracking action: ${action}`, data)
+    }
   }
   
   return { variant, onAct }
 }
 
 const useFeatureFlag = (flagName: string) => {
-  // In a real implementation, this would call getFeatureFlag
-  return ref(true)
+  const abbyClient = inject<any>(ABBY_SYMBOL, ref(null))
+  const flagValue = ref(false)
+
+  onMounted(() => {
+    if (abbyClient.value) {
+      flagValue.value = getFeatureFlag(abbyClient.value, flagName)
+    }
+  })
+
+  return flagValue
 }
 
 const useRemoteConfig = (configName: string) => {
-  // In a real implementation, this would call getRemoteConfig
-  return ref({ key: 'value' })
+  const abbyClient = inject<any>(ABBY_SYMBOL, ref(null))
+  const configValue = ref({})
+
+  onMounted(() => {
+    if (abbyClient.value) {
+      configValue.value = getRemoteConfig(abbyClient.value, configName)
+    }
+  })
+
+  return configValue
 }
 
 export {
