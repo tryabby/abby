@@ -1,0 +1,175 @@
+---
+title: Vue
+description: The official Vue 3 integration for Abby
+---
+
+# Vue
+
+The `@tryabby/vue` package is the official [Vue 3](https://vuejs.org) integration for Abby.
+It consumes [`@tryabby/core`](/reference/core) internally and has the same feature set as the
+[React integration](/reference/react).
+
+## Installation
+
+```bash
+pnpm add @tryabby/vue
+```
+
+## Setup
+
+```ts
+// lib/abby.ts
+import { createAbby } from "@tryabby/vue";
+
+export const {
+  AbbyPlugin,
+  AbbyProvider,
+  provideAbby,
+  useAbby,
+  useFeatureFlag,
+  useRemoteConfig,
+  getFeatureFlagValue,
+  getRemoteConfig,
+  getABTestValue,
+  getABResetFunction,
+  getVariants,
+  updateUserProperties,
+  withDevtools,
+} = createAbby({
+  projectId: "YOUR_PROJECT_ID",
+  currentEnvironment: "production",
+  environments: ["development", "preview", "production"],
+  tests: {
+    "my-ab-test": {
+      variants: ["control", "variant-a"],
+    },
+  },
+  flags: ["my-feature-flag"],
+  remoteConfig: {
+    "my-string-variable": "String",
+  },
+});
+```
+
+Install the plugin on your app:
+
+```ts
+// main.ts
+import { createApp } from "vue";
+import App from "./App.vue";
+import { AbbyPlugin } from "./lib/abby";
+
+createApp(App).use(AbbyPlugin).mount("#app");
+```
+
+If you already fetched the Abby data on the server, pass it to the plugin so no
+request is made on the client:
+
+```ts
+app.use(AbbyPlugin, { initialData: dataFromTheServer });
+```
+
+You can also call `provideAbby({ initialData })` inside a `setup` function, or
+render the `<AbbyProvider :initial-data="...">` component to scope the Abby
+context to a subtree.
+
+## `useAbby`
+
+Returns the currently selected variant of an A/B test and the `onAct` function.
+
+```vue
+<script setup lang="ts">
+import { useAbby } from "~/lib/abby";
+
+const { variant, onAct } = useAbby("my-ab-test");
+</script>
+
+<template>
+  <button @click="onAct">{{ variant }}</button>
+</template>
+```
+
+`variant` is a `ComputedRef` and is unwrapped automatically inside of templates.
+It is an empty string until the component is mounted so that server side
+rendering and hydration cannot mismatch.
+
+You can pass a lookup object as the second argument. The returned variant is then
+the value of the selected variant and fully typed:
+
+```ts
+const { variant } = useAbby("my-ab-test", {
+  control: "Hello",
+  "variant-a": "Bonjour",
+});
+```
+
+## `useFeatureFlag`
+
+```vue
+<script setup lang="ts">
+import { useFeatureFlag } from "~/lib/abby";
+
+const showNewFooter = useFeatureFlag("my-feature-flag");
+</script>
+
+<template>
+  <NewFooter v-if="showNewFooter" />
+  <OldFooter v-else />
+</template>
+```
+
+## `useRemoteConfig`
+
+```vue
+<script setup lang="ts">
+import { useRemoteConfig } from "~/lib/abby";
+
+const headline = useRemoteConfig("my-string-variable");
+</script>
+
+<template>
+  <h1>{{ headline }}</h1>
+</template>
+```
+
+## `useFeatureFlags` and `useRemoteConfigVariables`
+
+Both return a `ComputedRef` with an array of `{ name, value }` objects for all
+configured flags / remote config variables.
+
+## Non-reactive helpers
+
+The following helpers can be used outside of a component (for example in a
+router guard or a store):
+
+- `getFeatureFlagValue(name)` – value of a feature flag
+- `getRemoteConfig(name)` – value of a remote config variable
+- `getABTestValue(name, lookup?)` – variant of an A/B test
+- `getVariants(name)` – all variants of a test
+- `getABResetFunction(name)` – returns a function which resets the stored variant
+- `updateUserProperties(user)` – updates the user properties used by flag rules
+
+## Nuxt
+
+```ts
+// plugins/abby.ts
+import { AbbyPlugin } from "~/lib/abby";
+
+export default defineNuxtPlugin((nuxtApp) => {
+  nuxtApp.vueApp.use(AbbyPlugin, {
+    initialData: nuxtApp.payload.data.abby,
+  });
+});
+```
+
+## Devtools
+
+```ts
+import DevtoolsFactory from "@tryabby/devtools";
+import { withDevtools } from "~/lib/abby";
+
+export const AbbyDevtools = withDevtools(DevtoolsFactory);
+```
+
+Render `<AbbyDevtools />` once in your app. It is only rendered in development
+mode unless `dangerouslyForceShow` is set.
