@@ -91,6 +91,14 @@ import { AbbyProvider } from "~/lib/abby";
 </template>
 ```
 
+Every application, provider and `provideAbby()` call gets its own Abby
+instance and its own project data, so one `createAbby()` result can safely be
+reused across apps and across concurrent server requests. Keep in mind that the
+synchronous helpers (`getFeatureFlagValue`, `getABTestValue`,
+`getRemoteConfig`, `getVariants`, `updateUserProperties`, `__abby__`) are tied
+to the module level instance and not to a scope, so prefer the composables
+inside of components when the scopes differ.
+
 ### `createAbby`
 
 #### Parameters

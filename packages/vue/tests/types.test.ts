@@ -2,7 +2,10 @@ import { flushPromises, mount } from "@vue/test-utils";
 import { defineComponent, h, nextTick } from "vue";
 import { createAbby } from "../src";
 
-async function mountWithAbby(component: ReturnType<typeof defineComponent>, abby: ReturnType<typeof createAbby>) {
+async function mountWithAbby(
+  component: ReturnType<typeof defineComponent>,
+  abby: { AbbyPlugin: { install: (app: any) => void } }
+) {
   const wrapper = mount(component, {
     global: {
       plugins: [

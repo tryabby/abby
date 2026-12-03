@@ -4,28 +4,27 @@ import {
   type AbbyConfig,
   type AbbyDataResponse,
   AbbyEventType,
-  getDefaultRemoteConfigValue,
   HttpService,
-  type RemoteConfigValue,
   type RemoteConfigValueString,
   type RemoteConfigValueStringToType,
   type ValidatorType,
+  getDefaultRemoteConfigValue,
 } from "@tryabby/core";
 import type { Infer } from "@tryabby/core/validation";
 import {
   type App,
   type Component,
-  computed,
   type ComputedRef,
   type InjectionKey,
+  type Plugin,
+  type ShallowRef,
+  computed,
   defineComponent,
   inject,
   onMounted,
   onUnmounted,
-  type Plugin,
   provide,
   ref,
-  type ShallowRef,
   shallowRef,
   watch,
 } from "vue";
@@ -37,7 +36,6 @@ import {
 import type {
   ABTestReturnValue,
   AbbyDevtoolProps,
-  DevtoolsFactory,
   withDevtoolsFunction,
 } from "./types";
 
@@ -78,86 +76,162 @@ export function createAbby<
   // we need to return the config as a const so that the types are narrowed
   const config = abbyConfig;
 
-  const abby = new Abby<
-    FlagName,
-    TestName,
-    Tests,
-    RemoteConfig,
-    RemoteConfigName,
-    string[],
-    User
-  >(
-    config,
-    {
-      get: (key: string) => {
-        if (typeof window === "undefined") return null;
-        return TestStorageService.get(config.projectId, key);
+  const createInstance = () =>
+    new Abby<
+      FlagName,
+      TestName,
+      Tests,
+      RemoteConfig,
+      RemoteConfigName,
+      string[],
+      User
+    >(
+      config,
+      {
+        get: (key: string) => {
+          if (typeof window === "undefined") return null;
+          return TestStorageService.get(config.projectId, key);
+        },
+        set: (
+          key: string,
+          value: any,
+          options?: { expiresInDays?: number }
+        ) => {
+          if (typeof window === "undefined" || config.cookies?.disableByDefault)
+            return;
+          // forward the configured cookie lifetime, otherwise the storage
+          // service falls back to its own default
+          TestStorageService.set(config.projectId, key, value, options);
+        },
       },
-      set: (key: string, value: any) => {
-        if (typeof window === "undefined" || config.cookies?.disableByDefault)
-          return;
-        TestStorageService.set(config.projectId, key, value);
+      {
+        get: (key: string) => {
+          if (typeof window === "undefined") return null;
+          return FlagStorageService.get(config.projectId, key);
+        },
+        set: (key: string, value: any) => {
+          if (typeof window === "undefined") return;
+          FlagStorageService.set(config.projectId, key, value);
+        },
       },
-    },
-    {
-      get: (key: string) => {
-        if (typeof window === "undefined") return null;
-        return FlagStorageService.get(config.projectId, key);
-      },
-      set: (key: string, value: any) => {
-        if (typeof window === "undefined") return;
-        FlagStorageService.set(config.projectId, key, value);
-      },
-    },
-    {
-      get: (key: string) => {
-        if (typeof window === "undefined") return null;
-        return RemoteConfigStorageService.get(config.projectId, key);
-      },
-      set: (key: string, value: any) => {
-        if (typeof window === "undefined") return;
-        RemoteConfigStorageService.set(config.projectId, key, value);
-      },
-    }
-  );
+      {
+        get: (key: string) => {
+          if (typeof window === "undefined") return null;
+          return RemoteConfigStorageService.get(config.projectId, key);
+        },
+        set: (key: string, value: any) => {
+          if (typeof window === "undefined") return;
+          RemoteConfigStorageService.set(config.projectId, key, value);
+        },
+      }
+    );
 
-  type AbbyProjectData = ReturnType<typeof abby.getProjectData>;
+  type AbbyInstance = ReturnType<typeof createInstance>;
+
+  type AbbyProjectData = ReturnType<AbbyInstance["getProjectData"]>;
 
   type AbbyContext = {
-    abby: typeof abby;
+    abby: AbbyInstance;
     data: ShallowRef<AbbyProjectData>;
     config: typeof config;
   };
 
   /**
-   * The reactive project data. Every component which injects the Abby context
-   * shares this ref, so updates (for example from the devtools) are reflected
-   * everywhere.
+   * Project data which does not assign an A/B test variant yet.
+   *
+   * `getProjectData()` picks and persists a variant for every test which has
+   * no stored one. Picking it before the weights from the server are known
+   * would freeze a variant which was drawn from the local config weights, even
+   * when the server weights would have chosen a different one.
    */
-  const data = shallowRef<AbbyProjectData>(abby.getProjectData());
-
-  abby.subscribe((newData) => {
-    data.value = newData as AbbyProjectData;
+  const createUninitializedProjectData = (
+    instance: AbbyInstance
+  ): AbbyProjectData => ({
+    tests: Object.keys(config.tests ?? {}).reduce(
+      (acc, testName) => {
+        acc[testName as TestName] = {
+          ...(config.tests as Tests)[testName as TestName],
+          selectedVariant: "",
+        };
+        return acc;
+      },
+      {} as AbbyProjectData["tests"]
+    ),
+    flags: (config.flags ?? []).reduce(
+      (acc, flagName) => {
+        // reading a flag does not persist anything
+        acc[flagName] = { value: instance.getFeatureFlag(flagName) };
+        return acc;
+      },
+      {} as AbbyProjectData["flags"]
+    ),
+    remoteConfig: (
+      Object.keys(config.remoteConfig ?? {}) as Array<RemoteConfigName>
+    ).reduce(
+      (acc, remoteConfigName) => {
+        acc[remoteConfigName] = {
+          value: instance.getRemoteConfig(remoteConfigName),
+        };
+        return acc;
+      },
+      {} as AbbyProjectData["remoteConfig"]
+    ),
   });
 
-  let dataRequested = false;
-
-  const ensureData = (initialData?: AbbyDataResponse) => {
-    if (initialData) {
-      abby.init(initialData);
-      dataRequested = true;
-      return;
-    }
-    if (dataRequested) return;
-    dataRequested = true;
-    void abby.loadProjectData();
+  type AbbyScope = {
+    abby: AbbyInstance;
+    data: ShallowRef<AbbyProjectData>;
+    ensureData: (initialData?: AbbyDataResponse) => void;
   };
+
+  /**
+   * Creates an isolated scope: own core instance, own reactive data and own
+   * request state. Two applications (or two providers) which reuse the same
+   * `createAbby()` result therefore never see each other's data.
+   */
+  const createScope = (): AbbyScope => {
+    const abby = createInstance();
+    const data = shallowRef<AbbyProjectData>(
+      createUninitializedProjectData(abby)
+    );
+
+    // the reactive project data. Every component which injects this scope
+    // shares the ref, so updates (for example from the devtools) are reflected
+    // everywhere inside of it
+    abby.subscribe((newData) => {
+      data.value = newData as AbbyProjectData;
+    });
+
+    let dataRequested = false;
+
+    const ensureData = (initialData?: AbbyDataResponse) => {
+      if (initialData) {
+        abby.init(initialData);
+        dataRequested = true;
+        return;
+      }
+      if (dataRequested) return;
+      dataRequested = true;
+      void abby.loadProjectData();
+    };
+
+    return { abby, data, ensureData };
+  };
+
+  // instance for the synchronous helpers and `__abby__`, which work without a
+  // component context
+  const defaultScope = createScope();
 
   // every createAbby() call gets its own injection key, so multiple Abby
   // instances can live in the same app without clashing
   const ABBY_INJECTION_KEY = Symbol("abby");
 
-  const context: AbbyContext = { abby, data, config };
+  const createContext = (options?: AbbyProviderOptions): AbbyContext => {
+    const scope = createScope();
+    scope.ensureData(options?.initialData);
+
+    return { abby: scope.abby, data: scope.data, config };
+  };
 
   const useAbbyContext = (): AbbyContext => {
     const injected = inject<AbbyContext | null>(
@@ -179,8 +253,10 @@ export function createAbby<
    * inside of a setup function.
    */
   const provideAbby = (options?: AbbyProviderOptions) => {
-    ensureData(options?.initialData);
-    provide(ABBY_INJECTION_KEY as unknown as InjectionKey<AbbyContext>, context);
+    provide(
+      ABBY_INJECTION_KEY as unknown as InjectionKey<AbbyContext>,
+      createContext(options)
+    );
   };
 
   /**
@@ -189,8 +265,10 @@ export function createAbby<
    */
   const AbbyPlugin: Plugin<[AbbyProviderOptions?]> = {
     install(app: App, options?: AbbyProviderOptions) {
-      ensureData(options?.initialData);
-      app.provide(ABBY_INJECTION_KEY as unknown as InjectionKey<AbbyContext>, context);
+      app.provide(
+        ABBY_INJECTION_KEY as unknown as InjectionKey<AbbyContext>,
+        createContext(options)
+      );
     },
   };
 
@@ -238,7 +316,7 @@ export function createAbby<
     name: K,
     lookupObject?: Lookup
   ): {
-    variant: ComputedRef<ABTestReturnValue<Lookup, TestVariant>>;
+    variant: ComputedRef<ABTestReturnValue<Lookup, TestVariant> | "">;
     onAct: () => void;
   } => {
     const { data } = useAbbyContext();
@@ -254,16 +332,21 @@ export function createAbby<
       );
     });
 
-    const variant = computed<ABTestReturnValue<Lookup, TestVariant>>(() => {
-      const raw = selectedVariant.value;
-      if (!raw) {
-        // the empty string is only returned before the component is mounted
-        return "" as ABTestReturnValue<Lookup, TestVariant>;
+    const variant = computed<ABTestReturnValue<Lookup, TestVariant> | "">(
+      () => {
+        const raw = selectedVariant.value;
+        if (!raw) {
+          // the empty string is only returned before the component is mounted
+          return "";
+        }
+        return lookupObject
+          ? ((lookupObject as any)[raw] as ABTestReturnValue<
+              Lookup,
+              TestVariant
+            >)
+          : (raw as ABTestReturnValue<Lookup, TestVariant>);
       }
-      return (
-        lookupObject ? (lookupObject as any)[raw] : raw
-      ) as ABTestReturnValue<Lookup, TestVariant>;
-    });
+    );
 
     // ping the server as soon as we know which variant is rendered
     watch(
@@ -315,7 +398,7 @@ export function createAbby<
   };
 
   const useFeatureFlag = (name: FlagName) => {
-    const { data } = useAbbyContext();
+    const { abby, data } = useAbbyContext();
     return computed<boolean>(() => {
       // fall back to the core implementation when the server did not send
       // a value for this flag (for example when it was added later on)
@@ -349,10 +432,21 @@ export function createAbby<
       if (entry) return entry.value as RemoteConfigValueStringToType<Config>;
 
       // the server did not send a value for this variable (for example
-      // because it was added later on), so we use the configured default
+      // because it was added later on), so we use the configured fallback
+      // first and the configured default for the type second — the same order
+      // as the core implementation
+      const perVariableFallback =
+        config.settings?.remoteConfig?.fallbackValues?.[remoteConfigName];
+
+      if (perVariableFallback !== undefined) {
+        return perVariableFallback as RemoteConfigValueStringToType<Config>;
+      }
+
       const remoteConfigType = config.remoteConfig?.[remoteConfigName];
       if (!remoteConfigType) {
-        return getDefaultRemoteConfigValue("String") as RemoteConfigValueStringToType<Config>;
+        return getDefaultRemoteConfigValue(
+          "String"
+        ) as RemoteConfigValueStringToType<Config>;
       }
 
       const configuredDefault =
@@ -375,21 +469,22 @@ export function createAbby<
         name: RemoteConfigName;
         value: RemoteConfigValueStringToType<RemoteConfig[RemoteConfigName]>;
       }>
-    >(() =>
-      (
-        Object.keys(data.value.remoteConfig) as Array<RemoteConfigName>
-      ).map((configName) => ({
-        name: configName,
-        value: data.value.remoteConfig[configName].value,
-      })) as Array<{
-        name: RemoteConfigName;
-        value: RemoteConfigValueStringToType<RemoteConfig[RemoteConfigName]>;
-      }>
+    >(
+      () =>
+        (Object.keys(data.value.remoteConfig) as Array<RemoteConfigName>).map(
+          (configName) => ({
+            name: configName,
+            value: data.value.remoteConfig[configName].value,
+          })
+        ) as Array<{
+          name: RemoteConfigName;
+          value: RemoteConfigValueStringToType<RemoteConfig[RemoteConfigName]>;
+        }>
     );
   };
 
   const getFeatureFlagValue = (name: FlagName) => {
-    return abby.getFeatureFlag(name);
+    return defaultScope.abby.getFeatureFlag(name);
   };
 
   const getRemoteConfig = <
@@ -398,7 +493,7 @@ export function createAbby<
   >(
     remoteConfigName: T
   ): RemoteConfigValueStringToType<Config> => {
-    return abby.getRemoteConfig(remoteConfigName);
+    return defaultScope.abby.getRemoteConfig(remoteConfigName);
   };
 
   const getABTestValue = <
@@ -412,7 +507,7 @@ export function createAbby<
     testName: TestName,
     lookupObject?: Lookup
   ): ABTestReturnValue<Lookup, TestVariant> => {
-    const variant = abby.getTestVariant(testName);
+    const variant = defaultScope.abby.getTestVariant(testName);
     if (lookupObject === undefined) {
       return variant as any;
     }
@@ -425,6 +520,15 @@ export function createAbby<
       setup() {
         let destroy: (() => void) | null = null;
 
+        // the devtools belong to the scope they are rendered in. The helper
+        // works outside of an Abby provider as well, so we fall back to the
+        // default instance then.
+        const injected = inject<AbbyContext | null>(
+          ABBY_INJECTION_KEY as unknown as InjectionKey<AbbyContext>,
+          null
+        );
+        const instance = injected?.abby ?? defaultScope.abby;
+
         onMounted(() => {
           if (
             !props?.dangerouslyForceShow &&
@@ -435,7 +539,7 @@ export function createAbby<
 
           destroy = factory.create({
             ...(props as AbbyDevtoolProps),
-            abby,
+            abby: instance,
           });
         });
 
@@ -466,7 +570,7 @@ export function createAbby<
    * @returns an array of all variants
    */
   const getVariants = <T extends keyof Tests>(name: T) => {
-    return abby.getVariants(name);
+    return defaultScope.abby.getVariants(name);
   };
 
   const updateUserProperties = (
@@ -474,7 +578,7 @@ export function createAbby<
       -readonly [K in keyof User]: Infer<User[K]>;
     }>
   ) => {
-    abby.updateUserProperties(user);
+    defaultScope.abby.updateUserProperties(user);
   };
 
   return {
@@ -494,6 +598,6 @@ export function createAbby<
     getVariants,
     updateUserProperties,
     withDevtools,
-    __abby__: abby,
+    __abby__: defaultScope.abby,
   };
 }

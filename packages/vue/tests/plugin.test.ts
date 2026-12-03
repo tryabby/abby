@@ -1,6 +1,7 @@
 import { flushPromises, mount } from "@vue/test-utils";
 import { defineComponent, h, nextTick } from "vue";
 import { createAbby } from "../src";
+import { TestStorageService } from "../src/StorageService";
 
 const config = {
   environments: [""],
@@ -114,6 +115,97 @@ describe("AbbyProvider", () => {
     await flushPromises();
 
     expect(wrapper.text()).toEqual("true");
+  });
+});
+
+describe("data initialization", () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("does not assign a variant before the server weights are known", async () => {
+    // a fresh browser: nothing is stored yet
+    const setSpy = vi
+      .spyOn(TestStorageService, "set")
+      .mockImplementation(() => {});
+    vi.spyOn(TestStorageService, "get").mockReturnValue(null);
+
+    const abby = createAbby({
+      ...config,
+      // the mocked API sends [1, 0] as weights for test2
+      tests: { test2: { variants: ["A", "B"] as const } },
+    });
+
+    // creating the factory must not draw and persist a variant yet
+    expect(setSpy).not.toHaveBeenCalled();
+
+    const Component = defineComponent({
+      setup() {
+        const { variant } = abby.useAbby("test2");
+        return () => h("div", variant.value);
+      },
+    });
+
+    const wrapper = mount(Component, {
+      global: {
+        plugins: [
+          {
+            install: (app) => abby.AbbyPlugin.install(app),
+          },
+        ],
+      },
+    });
+
+    await flushPromises();
+    await nextTick();
+    await nextTick();
+
+    // the variant is drawn from the server weights, not from the local config
+    expect(wrapper.text()).toEqual("A");
+    expect(setSpy).toHaveBeenCalledWith("123", "test2", "A", expect.anything());
+  });
+});
+
+describe("scopes", () => {
+  it("keeps the data of two apps apart", async () => {
+    const abby = createAbby(config);
+
+    const makeApp = (flagValue: boolean) => {
+      const Component = defineComponent({
+        setup() {
+          const flag = abby.useFeatureFlag("flag1");
+          return () => h("span", String(flag.value));
+        },
+      });
+
+      return mount(Component, {
+        global: {
+          plugins: [
+            {
+              install: (app) =>
+                abby.AbbyPlugin.install(app, {
+                  initialData: {
+                    flags: [{ name: "flag1", value: flagValue }],
+                    tests: [],
+                    remoteConfig: [],
+                  },
+                }),
+            },
+          ],
+        },
+      });
+    };
+
+    const first = makeApp(true);
+    const second = makeApp(false);
+
+    await flushPromises();
+
+    expect(first.text()).toEqual("true");
+    expect(second.text()).toEqual("false");
+
+    first.unmount();
+    second.unmount();
   });
 });
 
