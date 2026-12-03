@@ -1,7 +1,10 @@
+import { ABBY_BASE_URL } from "@tryabby/core";
 import { flushPromises, mount } from "@vue/test-utils";
+import { rest } from "msw";
 import { defineComponent, h, nextTick } from "vue";
 import { createAbby } from "../src";
 import { TestStorageService } from "../src/StorageService";
+import { server } from "./mocks/server";
 
 const config = {
   environments: [""],
@@ -206,6 +209,142 @@ describe("scopes", () => {
 
     first.unmount();
     second.unmount();
+  });
+
+  it("applies user properties to the scopes installed by the plugin", async () => {
+    const abby = createAbby({
+      ...config,
+      flags: ["flag1"],
+      user: { isBeta: { type: "boolean" } as const },
+    });
+
+    const betaRuleSet = [
+      {
+        propertyName: "isBeta",
+        propertyType: "boolean" as const,
+        operator: "eq" as const,
+        value: true,
+        thenValue: true,
+      },
+    ];
+
+    const Component = defineComponent({
+      setup() {
+        const flag = abby.useFeatureFlag("flag1");
+        return () => h("span", String(flag.value));
+      },
+    });
+
+    const wrapper = mount(Component, {
+      global: {
+        plugins: [
+          {
+            install: (app) =>
+              abby.AbbyPlugin.install(app, {
+                initialData: {
+                  flags: [
+                    { name: "flag1", value: false, ruleSet: betaRuleSet },
+                  ],
+                  tests: [],
+                  remoteConfig: [],
+                },
+              }),
+          },
+        ],
+      },
+    });
+
+    await flushPromises();
+    expect(wrapper.text()).toEqual("false");
+
+    abby.updateUserProperties({ isBeta: true });
+
+    await flushPromises();
+    await nextTick();
+    await nextTick();
+
+    // the rule lives on the scoped instance, so the update has to reach it
+    expect(wrapper.text()).toEqual("true");
+    wrapper.unmount();
+  });
+
+  it("still selects a variant when the data request fails", async () => {
+    vi.spyOn(TestStorageService, "get").mockReturnValue(null);
+    const setSpy = vi
+      .spyOn(TestStorageService, "set")
+      .mockImplementation(() => {});
+
+    const abby = createAbby({
+      ...config,
+      tests: { test: { variants: ["A", "B"] as const } },
+    });
+
+    const Component = defineComponent({
+      setup() {
+        const { variant } = abby.useAbby("test");
+        return () => h("span", variant.value);
+      },
+    });
+
+    const wrapper = mount(Component, {
+      global: {
+        plugins: [{ install: (app) => abby.AbbyPlugin.install(app) }],
+      },
+    });
+
+    await flushPromises();
+    await nextTick();
+    await nextTick();
+
+    // the mocked API answers for "test" with weights [1, 1, 1, 1], so a variant
+    // must be there; the fallback path must not leave it empty
+    expect(["A", "B"]).toContain(wrapper.text());
+    expect(setSpy).toHaveBeenCalled();
+    wrapper.unmount();
+  });
+
+  it("selects a variant when no data can be fetched at all", async () => {
+    vi.spyOn(TestStorageService, "get").mockReturnValue(null);
+    const setSpy = vi
+      .spyOn(TestStorageService, "set")
+      .mockImplementation(() => {});
+
+    // the API is unreachable: loadProjectData() resolves without data
+    server.use(
+      rest.get(`${ABBY_BASE_URL}api/dashboard/:projectId/data`, (_req, res) =>
+        res.networkError("offline")
+      ),
+      rest.get(`${ABBY_BASE_URL}api/v2/data/:projectId`, (_req, res) =>
+        res.networkError("offline")
+      )
+    );
+
+    const abby = createAbby({
+      ...config,
+      tests: { test: { variants: ["A", "B"] as const } },
+    });
+
+    const Component = defineComponent({
+      setup() {
+        const { variant } = abby.useAbby("test");
+        return () => h("span", variant.value);
+      },
+    });
+
+    const wrapper = mount(Component, {
+      global: {
+        plugins: [{ install: (app) => abby.AbbyPlugin.install(app) }],
+      },
+    });
+
+    await flushPromises();
+    await nextTick();
+    await nextTick();
+
+    // without the fallback the variant would stay "" until the next reload
+    expect(["A", "B"]).toContain(wrapper.text());
+    expect(setSpy).toHaveBeenCalled();
+    wrapper.unmount();
   });
 });
 

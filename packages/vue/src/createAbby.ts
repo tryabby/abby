@@ -184,6 +184,27 @@ export function createAbby<
     ensureData: (initialData?: AbbyDataResponse) => void;
   };
 
+  type AbbyUserProperties = Partial<{
+    -readonly [K in keyof User]: Infer<User[K]>;
+  }>;
+
+  // user properties are global to the factory: they are handed to every scope,
+  // including the ones which are created later on (for example a second app
+  // which installs the plugin afterwards)
+  const userProperties: AbbyUserProperties = {};
+
+  // every scope which is currently alive, so a user property update reaches the
+  // apps and providers and not only the default instance. Weak refs, because a
+  // scope must be collectable — on the server a new one is created per request.
+  const liveInstances: Array<WeakRef<AbbyInstance>> = [];
+
+  const trackInstance = (instance: AbbyInstance) => {
+    for (let index = liveInstances.length - 1; index >= 0; index--) {
+      if (!liveInstances[index].deref()) liveInstances.splice(index, 1);
+    }
+    liveInstances.push(new WeakRef(instance));
+  };
+
   /**
    * Creates an isolated scope: own core instance, own reactive data and own
    * request state. Two applications (or two providers) which reuse the same
@@ -195,6 +216,12 @@ export function createAbby<
       createUninitializedProjectData(abby)
     );
 
+    if (Object.keys(userProperties).length > 0) {
+      abby.updateUserProperties(userProperties);
+    }
+
+    trackInstance(abby);
+
     // the reactive project data. Every component which injects this scope
     // shares the ref, so updates (for example from the devtools) are reflected
     // everywhere inside of it
@@ -204,6 +231,12 @@ export function createAbby<
 
     let dataRequested = false;
 
+    // reads the data from the instance, which is the only path that assigns a
+    // variant. Used when no data could be fetched.
+    const refreshFromInstance = () => {
+      data.value = abby.getProjectData() as AbbyProjectData;
+    };
+
     const ensureData = (initialData?: AbbyDataResponse) => {
       if (initialData) {
         abby.init(initialData);
@@ -212,7 +245,18 @@ export function createAbby<
       }
       if (dataRequested) return;
       dataRequested = true;
-      void abby.loadProjectData();
+      void abby
+        .loadProjectData()
+        .then((loaded) => {
+          // a failed or empty response leaves the tests without a selected
+          // variant. Fall back to the local assignment, so returning users keep
+          // their stored variant and new users get one from the configured
+          // weights instead of an empty variant until the next reload.
+          if (!loaded) refreshFromInstance();
+        })
+        .catch(() => {
+          refreshFromInstance();
+        });
     };
 
     return { abby, data, ensureData };
@@ -573,12 +617,20 @@ export function createAbby<
     return defaultScope.abby.getVariants(name);
   };
 
-  const updateUserProperties = (
-    user: Partial<{
-      -readonly [K in keyof User]: Infer<User[K]>;
-    }>
-  ) => {
+  const updateUserProperties = (user: AbbyUserProperties) => {
+    // validate through the default instance first, so a bad property throws
+    // before anything is applied (and before a scope has been touched)
     defaultScope.abby.updateUserProperties(user);
+
+    Object.assign(userProperties, user);
+
+    // the props are global, so every scope has to know about them — not just
+    // the default instance
+    for (const reference of liveInstances) {
+      const instance = reference.deref();
+      if (!instance || instance === defaultScope.abby) continue;
+      instance.updateUserProperties(user);
+    }
   };
 
   return {
