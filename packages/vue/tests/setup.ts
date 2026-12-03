@@ -11,6 +11,10 @@ afterAll(() => server.close());
 
 afterEach(() => {
   server.resetHandlers();
+
+  // the node environment has no document, so there are no cookies to reset
+  if (typeof document === "undefined") return;
+
   // reset the cookies which were written by the Abby core
   // biome-ignore lint/suspicious/noDocumentCookie:>
   for (const cookie of document.cookie.split(";")) {

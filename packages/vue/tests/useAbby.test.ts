@@ -1,5 +1,5 @@
-import { flushPromises, mount } from "@vue/test-utils";
 import { AbbyEventType, HttpService } from "@tryabby/core";
+import { flushPromises, mount } from "@vue/test-utils";
 import { defineComponent, h, nextTick } from "vue";
 import { createAbby } from "../src";
 import { TestStorageService } from "../src/StorageService";

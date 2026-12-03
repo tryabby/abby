@@ -268,6 +268,74 @@ describe("scopes", () => {
     wrapper.unmount();
   });
 
+  it("exposes a scoped user-property updater to components", async () => {
+    const abby = createAbby({
+      ...config,
+      flags: ["flag1"],
+      user: { isBeta: { type: "boolean" } as const },
+    });
+
+    const betaRuleSet = [
+      {
+        propertyName: "isBeta",
+        propertyType: "boolean" as const,
+        operator: "eq" as const,
+        value: true,
+        thenValue: true,
+      },
+    ];
+
+    let updateFromComponent: ((user: { isBeta?: boolean }) => void) | null =
+      null;
+
+    const Component = defineComponent({
+      setup() {
+        const flag = abby.useFeatureFlag("flag1");
+        updateFromComponent = abby.useUpdateUserProperties();
+        return () => h("span", String(flag.value));
+      },
+    });
+
+    const wrapper = mount(Component, {
+      global: {
+        plugins: [
+          {
+            install: (app) =>
+              abby.AbbyPlugin.install(app, {
+                initialData: {
+                  flags: [
+                    { name: "flag1", value: false, ruleSet: betaRuleSet },
+                  ],
+                  tests: [],
+                  remoteConfig: [],
+                },
+              }),
+          },
+        ],
+      },
+    });
+
+    await flushPromises();
+    expect(wrapper.text()).toEqual("false");
+
+    // the updater comes from the context, so it targets this app's instance
+    expect(updateFromComponent).not.toBeNull();
+    if (updateFromComponent) {
+      (updateFromComponent as (user: { isBeta?: boolean }) => void)({
+        isBeta: true,
+      });
+    }
+
+    await flushPromises();
+    await nextTick();
+    await nextTick();
+
+    expect(wrapper.text()).toEqual("true");
+    wrapper.unmount();
+  });
+});
+
+describe("data recovery", () => {
   it("still selects a variant when the data request fails", async () => {
     vi.spyOn(TestStorageService, "get").mockReturnValue(null);
     const setSpy = vi

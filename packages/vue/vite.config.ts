@@ -9,5 +9,8 @@ export default defineConfig({
     globals: true,
     environment: "jsdom",
     setupFiles: "./tests/setup.ts",
+    // the server suite renders without browser globals, so it needs the node
+    // environment instead of jsdom
+    environmentMatchGlobs: [["tests/server.test.ts", "node"]],
   },
 });

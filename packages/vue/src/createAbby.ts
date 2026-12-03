@@ -130,10 +130,15 @@ export function createAbby<
 
   type AbbyProjectData = ReturnType<AbbyInstance["getProjectData"]>;
 
+  type AbbyUserProperties = Partial<{
+    -readonly [K in keyof User]: Infer<User[K]>;
+  }>;
+
   type AbbyContext = {
     abby: AbbyInstance;
     data: ShallowRef<AbbyProjectData>;
     config: typeof config;
+    updateUserProperties: (user: AbbyUserProperties) => void;
   };
 
   /**
@@ -183,10 +188,6 @@ export function createAbby<
     data: ShallowRef<AbbyProjectData>;
     ensureData: (initialData?: AbbyDataResponse) => void;
   };
-
-  type AbbyUserProperties = Partial<{
-    -readonly [K in keyof User]: Infer<User[K]>;
-  }>;
 
   // user properties are global to the factory: they are handed to every scope,
   // including the ones which are created later on (for example a second app
@@ -274,7 +275,16 @@ export function createAbby<
     const scope = createScope();
     scope.ensureData(options?.initialData);
 
-    return { abby: scope.abby, data: scope.data, config };
+    return {
+      abby: scope.abby,
+      data: scope.data,
+      config,
+      // this updater targets the instance of this scope, so a component can
+      // update the properties its own flags are evaluated against
+      updateUserProperties: (user: AbbyUserProperties) => {
+        scope.abby.updateUserProperties(user);
+      },
+    };
   };
 
   const useAbbyContext = (): AbbyContext => {
@@ -340,6 +350,14 @@ export function createAbby<
    * Returns the raw (reactive) Abby project data.
    */
   const useAbbyData = () => useAbbyContext().data;
+
+  /**
+   * Returns the user-property updater of the scope the calling component is
+   * rendered in. Use this instead of the helper of the same name when the app
+   * or provider is not the default scope: a rule-based flag reads the
+   * properties of its own instance, so only this updater reaches it.
+   */
+  const useUpdateUserProperties = () => useAbbyContext().updateUserProperties;
 
   const useMounted = () => {
     const isMounted = ref(false);
@@ -617,6 +635,15 @@ export function createAbby<
     return defaultScope.abby.getVariants(name);
   };
 
+  /**
+   * Updates the user properties on every live scope (and remembers them for
+   * scopes created later on).
+   *
+   * Prefer `useUpdateUserProperties()` inside of a component when scopes are
+   * isolated: that updater targets the instance the component actually reads.
+   * This helper exists for the non-component case and for apps which use a
+   * single scope.
+   */
   const updateUserProperties = (user: AbbyUserProperties) => {
     // validate through the default instance first, so a bad property throws
     // before anything is applied (and before a scope has been touched)
@@ -639,6 +666,7 @@ export function createAbby<
     provideAbby,
     useAbby,
     useAbbyData,
+    useUpdateUserProperties,
     useFeatureFlag,
     useFeatureFlags,
     useRemoteConfig,

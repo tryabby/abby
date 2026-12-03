@@ -19,7 +19,14 @@
     "test": "tsc --noEmit && vitest"
   },
   "homepage": "https://docs.tryabby.com",
-  "keywords": ["vue", "nuxt", "ab-testing", "feature-flags", "remote-config", "abby"],
+  "keywords": [
+    "vue",
+    "nuxt",
+    "ab-testing",
+    "feature-flags",
+    "remote-config",
+    "abby"
+  ],
   "author": "",
   "license": "ISC",
   "devDependencies": {

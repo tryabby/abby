@@ -127,13 +127,27 @@ inside of components when the scopes differ.
 | `useFeatureFlags`           | Composable which returns all flags with their values                          |
 | `useRemoteConfig`           | Composable which returns the value of a remote config variable                |
 | `useRemoteConfigVariables`  | Composable which returns all remote config variables with their values        |
+| `useUpdateUserProperties`   | Composable which returns the user-property updater of the current scope        |
 | `getFeatureFlagValue`       | Non-reactive getter for a feature flag                                        |
 | `getRemoteConfig`           | Non-reactive getter for a remote config variable                              |
 | `getABTestValue`            | Non-reactive getter for the variant of a test                                 |
 | `getABResetFunction`        | Returns a function which resets the stored variant of a test                  |
 | `getVariants`               | Returns all variants of a test                                                |
-| `updateUserProperties`      | Updates the user properties which are used by the flag rules                  |
+| `updateUserProperties`      | Updates the user properties on every live scope (see below)                    |
 | `withDevtools`              | Creates a component which mounts the Abby devtools                            |
+
+#### User properties and scopes
+
+`updateUserProperties` of the factory validates the values and applies them to
+every live scope, so it fits apps that use a single scope. Inside of a component
+prefer `useUpdateUserProperties()`: it targets the instance the component's flags
+and remote config are evaluated against, which matters when several apps or
+providers use the same `createAbby()` result.
+
+```ts
+const updateUserProperties = useUpdateUserProperties();
+updateUserProperties({ isBeta: true });
+```
 
 ### `useAbby`
 
