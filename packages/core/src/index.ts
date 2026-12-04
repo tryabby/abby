@@ -149,6 +149,13 @@ export class Abby<
 
   private dataInitialized = false;
 
+  /**
+   * Whether `init()` has run, i.e. whether the data of the project (weights,
+   * flags, remote config) is known. Before that the local data is only the
+   * config defaults.
+   */
+  private hasServerData = false;
+
   private flagOverrides = new Map<string, boolean>();
   private testOverrides: Map<
     keyof Tests,
@@ -285,11 +292,12 @@ export class Abby<
       ),
       flags: data.flags.reduce(
         (acc, { name, value, ruleSet }) => {
-          const evaluatedValue = ruleSet
-            ? this.evaluateUserProperties<typeof value>(ruleSet)
-            : value;
+          // the value has to stay the one from the server. Evaluating the rule
+          // here would replace it with the result for the current user, so the
+          // flag could never fall back once the user stops matching.
+          // getFeatureFlag() evaluates the rule on every read instead.
           acc[name] = {
-            value: evaluatedValue ?? value,
+            value,
             ruleSet,
           };
           return acc;
@@ -298,11 +306,9 @@ export class Abby<
       ),
       remoteConfig: (data.remoteConfig ?? []).reduce(
         (acc, { name, value, ruleSet }) => {
-          const evaluatedValue = ruleSet
-            ? this.evaluateUserProperties<typeof value>(ruleSet)
-            : value;
+          // same as for the flags: the rule is evaluated on read
           acc[name] = {
-            value: evaluatedValue ?? value,
+            value,
             ruleSet,
           };
           return acc;
@@ -320,6 +326,9 @@ export class Abby<
   getProjectData(): LocalData<FlagName, TestName, RemoteConfigName> {
     this.log("getProjectData()");
 
+    // every branch builds a fresh object. Using the internal maps as the
+    // accumulator of `reduce` would write the computed values back into them,
+    // so a second read could no longer fall back to the server value.
     return {
       tests: Object.entries(this.#data.tests).reduce(
         (acc, [testName, test]) => {
@@ -329,15 +338,18 @@ export class Abby<
           };
           return acc;
         },
-        this.#data.tests
+        {} as LocalData["tests"]
       ),
-      flags: Object.keys(this.#data.flags).reduce((acc, flagName) => {
-        acc[flagName as FlagName] = {
-          value: this.getFeatureFlag(flagName as FlagName),
-          ruleSet: this.#data.flags[flagName as FlagName].ruleSet,
-        };
-        return acc;
-      }, this.#data.flags),
+      flags: Object.keys(this.#data.flags).reduce(
+        (acc, flagName) => {
+          acc[flagName as FlagName] = {
+            value: this.getFeatureFlag(flagName as FlagName),
+            ruleSet: this.#data.flags[flagName as FlagName].ruleSet,
+          };
+          return acc;
+        },
+        {} as LocalData["flags"]
+      ),
       remoteConfig: Object.keys(this.#data.remoteConfig).reduce(
         (acc, remoteConfigName) => {
           acc[remoteConfigName as RemoteConfigName] = {
@@ -348,7 +360,7 @@ export class Abby<
           };
           return acc;
         },
-        this.#data.remoteConfig
+        {} as LocalData["remoteConfig"]
       ),
     };
   }
@@ -364,6 +376,7 @@ export class Abby<
     this.log("init()", data);
 
     this.#data = this.responseToLocalData(data);
+    this.hasServerData = true;
     this.notifyListeners();
 
     if (typeof window !== "undefined" && typeof document !== "undefined") {
@@ -618,6 +631,13 @@ export class Abby<
    * Function to notify all listeners that the local data has changed
    */
   private notifyListeners() {
+    // before the first init() the local data only holds the defaults. Building
+    // a snapshot here would go through getProjectData(), which assigns and
+    // persists a variant — drawn from the local config weights, before the
+    // server weights are known. Nothing meaningful can change before init, so
+    // there is nothing to notify about either.
+    if (!this.hasServerData) return;
+
     this.listeners.forEach((listener) => listener(this.getProjectData()));
   }
 

@@ -428,6 +428,91 @@ describe("Abby", () => {
     expect(abby.getFeatureFlag("flag1")).toBe(true);
   });
 
+  it("stops applying a rule once the user no longer matches it", () => {
+    const abby = new Abby({
+      environments: ["test"],
+      currentEnvironment: "test",
+      projectId: "",
+      flags: ["flag1"],
+      user: {
+        test: validation.string(),
+      },
+    });
+
+    abby.init({
+      flags: [
+        {
+          name: "flag1",
+          value: true,
+          ruleSet: [
+            {
+              propertyName: "test",
+              propertyType: "string",
+              operator: "eq",
+              value: "beta",
+              thenValue: false,
+            },
+          ],
+        },
+      ],
+      tests: [],
+      remoteConfig: [],
+    });
+
+    // matching the rule flips the flag
+    abby.updateUserProperties({ test: "beta" });
+    expect(abby.getFeatureFlag("flag1")).toBe(false);
+
+    // once the property changes, the flag has to go back to the server value.
+    // the flag entry must not keep the value it got from a previous evaluation.
+    abby.updateUserProperties({ test: "stable" });
+    expect(abby.getFeatureFlag("flag1")).toBe(true);
+  });
+
+  it("does not bake a rule result into the server value when properties are set before init", () => {
+    const abby = new Abby({
+      environments: ["test"],
+      currentEnvironment: "test",
+      projectId: "",
+      flags: ["flag1"],
+      user: {
+        test: validation.string(),
+      },
+    });
+
+    // the properties are known before the data arrives, which is what the
+    // framework adapters do when they cache user properties between scopes
+    abby.updateUserProperties({ test: "beta" });
+
+    abby.init({
+      flags: [
+        {
+          name: "flag1",
+          value: true,
+          ruleSet: [
+            {
+              propertyName: "test",
+              propertyType: "string",
+              operator: "eq",
+              value: "beta",
+              thenValue: false,
+            },
+          ],
+        },
+      ],
+      tests: [],
+      remoteConfig: [],
+    });
+
+    expect(abby.getFeatureFlag("flag1")).toBe(false);
+
+    // the server value was `true`. after the user stops matching the rule the
+    // flag has to return to it; init must not have replaced it with the
+    // evaluated `false`
+    abby.updateUserProperties({ test: "stable" });
+    expect(abby.getFeatureFlag("flag1")).toBe(true);
+  });
+
   it("uses the user rules with OR rule sets", () => {
     const abby = new Abby({
       environments: ["test"],
