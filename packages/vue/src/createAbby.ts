@@ -223,18 +223,27 @@ export function createAbby<
 
     trackInstance(abby);
 
+    // until the server data is in, the reactive state must not be read from
+    // `getProjectData()`: that call assigns and persists a variant, and it runs
+    // on every notification — for example when user properties change while the
+    // request is still in flight.
+    let initialized = false;
+
     // the reactive project data. Every component which injects this scope
     // shares the ref, so updates (for example from the devtools) are reflected
     // everywhere inside of it
     abby.subscribe((newData) => {
-      data.value = newData as AbbyProjectData;
+      data.value = initialized
+        ? (newData as AbbyProjectData)
+        : createUninitializedProjectData(abby);
     });
 
     let dataRequested = false;
 
-    // reads the data from the instance, which is the only path that assigns a
-    // variant. Used when no data could be fetched.
-    const refreshFromInstance = () => {
+    // switches to the instance data, which is the only path that assigns a
+    // variant. Called once the server data is in, or after a request failed.
+    const markInitialized = () => {
+      initialized = true;
       data.value = abby.getProjectData() as AbbyProjectData;
     };
 
@@ -242,21 +251,21 @@ export function createAbby<
       if (initialData) {
         abby.init(initialData);
         dataRequested = true;
+        markInitialized();
         return;
       }
       if (dataRequested) return;
       dataRequested = true;
       void abby
         .loadProjectData()
-        .then((loaded) => {
-          // a failed or empty response leaves the tests without a selected
-          // variant. Fall back to the local assignment, so returning users keep
-          // their stored variant and new users get one from the configured
-          // weights instead of an empty variant until the next reload.
-          if (!loaded) refreshFromInstance();
+        .then(() => {
+          // also runs for an empty response: then the collection is empty and
+          // the variants come from the local weights instead of staying empty
+          // until the next reload. A returning visitor keeps the stored one.
+          markInitialized();
         })
         .catch(() => {
-          refreshFromInstance();
+          markInitialized();
         });
     };
 

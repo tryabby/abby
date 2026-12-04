@@ -336,6 +336,64 @@ describe("scopes", () => {
 });
 
 describe("data recovery", () => {
+  it("does not lock a variant when properties change while loading", async () => {
+    // the local config would draw "A" almost always, the server sends [0, 1]
+    server.use(
+      rest.get(
+        `${ABBY_BASE_URL}api/dashboard/:projectId/data`,
+        (_req, res, ctx) =>
+          res(
+            ctx.delay(60),
+            ctx.json({
+              tests: [{ name: "test", weights: [0, 1] }],
+              flags: [],
+              remoteConfig: [],
+            })
+          )
+      )
+    );
+    vi.spyOn(TestStorageService, "get").mockReturnValue(null);
+    const setSpy = vi
+      .spyOn(TestStorageService, "set")
+      .mockImplementation(() => {});
+
+    const abby = createAbby({
+      ...config,
+      tests: { test: { variants: ["A", "B"] as const } },
+      user: { isBeta: { type: "boolean" } as const },
+    });
+
+    const Component = defineComponent({
+      setup() {
+        const { variant } = abby.useAbby("test");
+        return () => h("span", variant.value);
+      },
+    });
+
+    const wrapper = mount(Component, {
+      global: {
+        plugins: [{ install: (app) => abby.AbbyPlugin.install(app) }],
+      },
+    });
+
+    // a user-property update fires a notification while the request is still
+    // in flight. Reading the instance data at that moment would assign and
+    // persist a variant drawn from the local weights.
+    abby.updateUserProperties({ isBeta: true });
+    expect(setSpy).not.toHaveBeenCalled();
+
+    await flushPromises();
+    await nextTick();
+    await nextTick();
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    await flushPromises();
+    await nextTick();
+
+    // the variant comes from the server weights, not from the local ones
+    expect(wrapper.text()).toEqual("B");
+    wrapper.unmount();
+  });
+
   it("still selects a variant when the data request fails", async () => {
     vi.spyOn(TestStorageService, "get").mockReturnValue(null);
     const setSpy = vi
