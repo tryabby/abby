@@ -297,9 +297,6 @@ export function createAbby<
         // make the first render show a non-empty variant.
         syncVariant();
         hasMounted = true;
-        if (selectedVariant.value) {
-          sendPing(selectedVariant.value);
-        }
       });
     } else {
       hasMounted = true;
