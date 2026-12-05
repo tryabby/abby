@@ -34,18 +34,22 @@ To use Abby you need to create your config first. You can do this by creating a 
 // abby.config.ts
 import { defineConfig } from "@tryabby/vue";
 
-export default defineConfig({
-  projectId: "<YOUR_PROJECT_ID>",
-  currentEnvironment: process.env.NODE_ENV,
-  environments: ["production", "development"],
-  tests: {
-    footer: { variants: ["dark", "orange", "green"] },
+export default defineConfig(
+  {
+    projectId: "<YOUR_PROJECT_ID>",
+    currentEnvironment: process.env.NODE_ENV,
   },
-  flags: ["darkMode", "newFeature"],
-  remoteConfig: {
-    customButtonText: "String",
-  },
-});
+  {
+    environments: ["production", "development"],
+    tests: {
+      footer: { variants: ["dark", "orange", "green"] },
+    },
+    flags: ["darkMode", "newFeature"],
+    remoteConfig: {
+      customButtonText: "String",
+    },
+  }
+);
 ```
 
 ### Create your Instance
@@ -61,7 +65,15 @@ export const {
   AbbyPlugin,
   useAbby,
   useFeatureFlag,
+  useFeatureFlags,
   useRemoteConfig,
+  useRemoteConfigVariables,
+  getFeatureFlagValue,
+  getRemoteConfig,
+  getABTestValue,
+  getVariants,
+  getABResetFunction,
+  updateUserProperties,
   getInitialData,
   withDevtools,
 } = createAbby(abbyConfig);
@@ -158,6 +170,10 @@ const buttonText = useRemoteConfig("customButtonText");
 
 `useFeatureFlags` and `useRemoteConfigVariables` return all flags / remote config variables, and
 `getFeatureFlagValue`, `getRemoteConfig`, `getABTestValue`, `getVariants` and `getABResetFunction` can be used outside of components.
+
+<Callout>
+  On the server every request gets its own Abby instance, provided to the app that installed the plugin. Composables read that app's instance. To call a standalone getter outside a component during SSR, run it in the app's context so it reads the same instance: `app.runWithContext(() => getFeatureFlagValue("newFeature"))` (in Nuxt: `nuxtApp.vueApp.runWithContext(...)`). Without an app context the getters use the shared client instance.
+</Callout>
 
 ## Nuxt
 
