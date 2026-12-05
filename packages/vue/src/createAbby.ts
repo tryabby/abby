@@ -292,22 +292,23 @@ export function createAbby<
 
     if (getCurrentInstance()) {
       onMounted(() => {
-        const previous = selectedVariant.value;
+        // Assign the current variant only after mount so a pre-mount
+        // data change (e.g. while an async setup is suspended) cannot
+        // make the first render show a non-empty variant.
         syncVariant();
         hasMounted = true;
-        // If the variant was already chosen before mount, the watcher
-        // will not fire, so ping it here. A change from "" is pinged by
-        // the watcher after this hook, once hasMounted is true.
-        if (selectedVariant.value && selectedVariant.value === previous) {
+        if (selectedVariant.value) {
           sendPing(selectedVariant.value);
         }
       });
     } else {
+      hasMounted = true;
       syncVariant();
     }
 
     // listen to changes for the current variant
     watch(readVariant, (newVariant) => {
+      if (!hasMounted) return;
       if (newVariant !== undefined) {
         selectedVariant.value = newVariant;
       }
