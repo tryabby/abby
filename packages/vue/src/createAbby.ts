@@ -150,6 +150,15 @@ export function createAbby<
       const injected = inject(AbbyInstanceKey, null);
       if (injected) return injected;
     }
+    // On the client the plugin installs `sharedAbby`, so a context-free
+    // call (including `updateUserProperties`) reaches the same instance
+    // the app reads. On the server each app has its own instance; a
+    // context-free call must not silently update only `sharedAbby`.
+    if (typeof window === "undefined") {
+      throw new Error(
+        "Standalone Abby helpers must run in the app that installed the plugin during SSR. Use app.runWithContext(() => ...) (in Nuxt: nuxtApp.vueApp.runWithContext(...))."
+      );
+    }
     return sharedAbby;
   };
 
@@ -381,43 +390,33 @@ export function createAbby<
       return entry.value as RemoteConfigValueStringToType<Config>;
     }
 
-    // Missing entry: core applies the same precedence the other integrations
-    // use (local override, then development `devOverrides`, then
-    // `fallbackValues`, then the configured default). Core only dereferences
-    // the absent stored value when none of those apply, so call it when one
-    // of the configured values exists and guard the remaining case, where
-    // only a local (devtools) override can supply a value.
+    // Missing entry: core applies local override, then development
+    // `devOverrides`, then `fallbackValues`. An undefined result (core
+    // returns a present-but-undefined fallback before the default) is
+    // treated as absent so the configured or type default still applies.
+    // Defined values, including 0, are preserved.
     const configType = config.remoteConfig?.[remoteConfigName];
-    const devOverride =
-      process.env.NODE_ENV === "development"
-        ? (
-            config.settings?.remoteConfig?.devOverrides as
-              | Record<string, unknown>
-              | undefined
-          )?.[remoteConfigName]
-        : undefined;
-    const hasFallback =
-      remoteConfigName in (config.settings?.remoteConfig?.fallbackValues ?? {});
     const defaultValue = configType
       ? config.settings?.remoteConfig?.defaultValues?.[configType]
       : undefined;
 
-    if (devOverride != null || hasFallback || defaultValue != null) {
-      return abby.getRemoteConfig(
-        remoteConfigName
-      ) as RemoteConfigValueStringToType<Config>;
-    }
-
+    let fromCore: RemoteConfigValueStringToType<Config> | undefined;
     try {
-      return abby.getRemoteConfig(
+      fromCore = abby.getRemoteConfig(
         remoteConfigName
       ) as RemoteConfigValueStringToType<Config>;
     } catch {
-      // no override, fallback, or default: use the type default
-      return getDefaultRemoteConfigValue(
-        configType ?? "String"
-      ) as RemoteConfigValueStringToType<Config>;
+      fromCore = undefined;
     }
+    if (fromCore !== undefined) {
+      return fromCore;
+    }
+    if (defaultValue != null) {
+      return defaultValue as RemoteConfigValueStringToType<Config>;
+    }
+    return getDefaultRemoteConfigValue(
+      configType ?? "String"
+    ) as RemoteConfigValueStringToType<Config>;
   };
 
   const useRemoteConfig = <
