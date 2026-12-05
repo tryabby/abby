@@ -47,43 +47,96 @@ describe("server side rendering", () => {
   });
 });
 
-  it("isolates Abby state across concurrent server requests", async () => {
-    const { AbbyPlugin, useFeatureFlag, getFeatureFlagValue } =
-      createAbby({
-        environments: [""],
-        currentEnvironment: "",
-        projectId: "123",
-        flags: ["newFeature"],
-      });
+describe("server side rendering: per-app instances", () => {
+  const makeAbby = () =>
+    createAbby({
+      environments: [""],
+      currentEnvironment: "",
+      projectId: "123",
+      flags: ["newFeature"],
+      remoteConfig: { buttonText: "String" },
+    });
 
-    const renderWith = async (enabled: boolean) => {
-      // Start each render in its own async context so enterWith stays isolated.
-      await Promise.resolve();
-      const app = createSSRApp(
-        defineComponent({
-          setup() {
-            const newFeature = useFeatureFlag("newFeature");
-            const fromGetter = getFeatureFlagValue("newFeature");
-            return () =>
-              h("p", `${newFeature.value ? "on" : "off"}:${fromGetter ? "on" : "off"}`);
-          },
-        })
-      );
-      app.use(AbbyPlugin, {
-        initialData: {
-          tests: [],
-          flags: [{ name: "newFeature", value: enabled }],
-          remoteConfig: [],
+  const dataFor = (enabled: boolean, text: string) => ({
+    tests: [],
+    flags: [{ name: "newFeature", value: enabled }],
+    remoteConfig: [{ name: "buttonText", value: text }],
+  });
+
+  const makeApp = (abby: ReturnType<typeof makeAbby>) =>
+    createSSRApp(
+      defineComponent({
+        setup() {
+          const newFeature = abby.useFeatureFlag("newFeature");
+          const fromGetter = abby.getFeatureFlagValue("newFeature");
+          const buttonText = abby.useRemoteConfig("buttonText");
+          return () =>
+            h(
+              "p",
+              `${newFeature.value ? "on" : "off"}:${fromGetter ? "on" : "off"}:${buttonText.value}`
+            );
         },
-      });
+      })
+    );
+
+  it("isolates Abby state across concurrent server requests", async () => {
+    const abby = makeAbby();
+    const renderWith = async (enabled: boolean, text: string) => {
+      await Promise.resolve();
+      const app = makeApp(abby);
+      app.use(abby.AbbyPlugin, { initialData: dataFor(enabled, text) });
       return renderToString(app);
     };
 
     const [on, off] = await Promise.all([
-      Promise.resolve().then(() => renderWith(true)),
-      Promise.resolve().then(() => renderWith(false)),
+      renderWith(true, "A"),
+      renderWith(false, "B"),
     ]);
 
-    expect(on).toContain("on:on");
-    expect(off).toContain("off:off");
+    expect(on).toContain("on:on:A");
+    expect(off).toContain("off:off:B");
   });
+
+  it("renders each app with its own instance when installs overlap", async () => {
+    const abby = makeAbby();
+    const first = makeApp(abby);
+    first.use(abby.AbbyPlugin, { initialData: dataFor(true, "first") });
+    // A second install in the same async context must not replace the
+    // instance the first app reads.
+    const second = makeApp(abby);
+    second.use(abby.AbbyPlugin, { initialData: dataFor(false, "second") });
+
+    expect(await renderToString(first)).toContain("on:on:first");
+    expect(await renderToString(second)).toContain("off:off:second");
+  });
+
+  it("renders from the caller of an async (Nuxt-style) plugin", async () => {
+    const abby = makeAbby();
+    const app = makeApp(abby);
+
+    // Like `defineNuxtPlugin(async () => { await ...; app.use(...) })`:
+    // the install happens after an await, and the caller renders.
+    const plugin = async () => {
+      const initialData = await Promise.resolve(dataFor(true, "nuxt"));
+      app.use(abby.AbbyPlugin, { initialData });
+    };
+    await plugin();
+
+    expect(await renderToString(app)).toContain("on:on:nuxt");
+  });
+
+  it("lets direct helpers select the app's instance via runWithContext", async () => {
+    const abby = makeAbby();
+    const app = makeApp(abby);
+    app.use(abby.AbbyPlugin, { initialData: dataFor(true, "ctx") });
+
+    expect(
+      app.runWithContext(() => abby.getFeatureFlagValue("newFeature"))
+    ).toBe(true);
+    expect(app.runWithContext(() => abby.getRemoteConfig("buttonText"))).toBe(
+      "ctx"
+    );
+    // Outside any app context the shared instance (no initialData) is used.
+    expect(abby.getFeatureFlagValue("newFeature")).toBe(false);
+  });
+});
