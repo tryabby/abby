@@ -1,3 +1,4 @@
+import { string } from "@tryabby/core/validation";
 // @vitest-environment node
 import { createSSRApp, defineComponent, h } from "vue";
 import { renderToString } from "vue/server-renderer";
@@ -136,7 +137,67 @@ describe("server side rendering: per-app instances", () => {
     expect(app.runWithContext(() => abby.getRemoteConfig("buttonText"))).toBe(
       "ctx"
     );
-    // Outside any app context the shared instance (no initialData) is used.
-    expect(abby.getFeatureFlagValue("newFeature")).toBe(false);
+    // A context-free call on the server must not silently read or update
+    // the shared instance. Use runWithContext instead.
+    expect(() => abby.getFeatureFlagValue("newFeature")).toThrow(
+      /runWithContext/
+    );
+  });
+
+  it("applies updateUserProperties to the installed app only inside runWithContext", async () => {
+    const abby = createAbby({
+      environments: [""],
+      currentEnvironment: "",
+      projectId: "123",
+      flags: ["flag1"],
+      user: { plan: string() },
+    });
+
+    const initialData = {
+      tests: [],
+      flags: [
+        {
+          name: "flag1",
+          value: true,
+          ruleSet: [
+            {
+              operator: "and" as const,
+              rules: [
+                {
+                  propertyName: "plan",
+                  propertyType: "string" as const,
+                  operator: "eq" as const,
+                  value: "pro",
+                },
+              ],
+              thenValue: false,
+            },
+          ],
+        },
+      ],
+      remoteConfig: [],
+    };
+
+    const app = createSSRApp(
+      defineComponent({
+        setup() {
+          const flag = abby.useFeatureFlag("flag1");
+          return () => h("p", flag.value ? "on" : "off");
+        },
+      })
+    );
+    app.use(abby.AbbyPlugin, { initialData });
+
+    expect(() => abby.updateUserProperties({ plan: "pro" })).toThrow(
+      /runWithContext/
+    );
+    // The throw must not have changed the installed app's targeting.
+    expect(await renderToString(app)).toContain(">on</p>");
+
+    app.runWithContext(() => abby.updateUserProperties({ plan: "pro" }));
+    expect(app.runWithContext(() => abby.getFeatureFlagValue("flag1"))).toBe(
+      false
+    );
+    expect(await renderToString(app)).toContain(">off</p>");
   });
 });

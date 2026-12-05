@@ -172,4 +172,64 @@ describe("remote config override precedence for omitted entries", () => {
     });
     expect(result.value).toBe(0);
   });
+  it("uses the configured default when a fallback property is undefined", () => {
+    const { AbbyPlugin, useRemoteConfig, getRemoteConfig } = createAbby({
+      environments: [""],
+      currentEnvironment: "",
+      projectId: "undefined-fallback-default",
+      remoteConfig: { count: "Number" },
+      settings: {
+        remoteConfig: {
+          fallbackValues: { count: undefined },
+          defaultValues: { Number: 5 },
+        },
+      },
+    });
+
+    const { result } = withSetup(() => useRemoteConfig("count"), AbbyPlugin, {
+      initialData,
+    });
+    expect(result.value).toBe(5);
+    expect(getRemoteConfig("count")).toBe(5);
+  });
+
+  it("uses the type default when a fallback property is undefined and no default is set", () => {
+    const { AbbyPlugin, useRemoteConfig } = createAbby({
+      environments: [""],
+      currentEnvironment: "",
+      projectId: "undefined-fallback-type",
+      remoteConfig: { count: "Number" },
+      settings: {
+        remoteConfig: {
+          fallbackValues: { count: undefined },
+        },
+      },
+    });
+
+    const { result } = withSetup(() => useRemoteConfig("count"), AbbyPlugin, {
+      initialData,
+    });
+    expect(result.value).toBe(0);
+  });
+
+  it("preserves a defined fallback of 0", () => {
+    const { AbbyPlugin, useRemoteConfig, getRemoteConfig } = createAbby({
+      environments: [""],
+      currentEnvironment: "",
+      projectId: "zero-fallback",
+      remoteConfig: { count: "Number" },
+      settings: {
+        remoteConfig: {
+          fallbackValues: { count: 0 },
+          defaultValues: { Number: 5 },
+        },
+      },
+    });
+
+    const { result } = withSetup(() => useRemoteConfig("count"), AbbyPlugin, {
+      initialData,
+    });
+    expect(result.value).toBe(0);
+    expect(getRemoteConfig("count")).toBe(0);
+  });
 });
