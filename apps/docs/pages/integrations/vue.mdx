@@ -57,8 +57,14 @@ export default defineConfig({
 import { createAbby } from "@tryabby/vue";
 import abbyConfig from "../abby.config";
 
-export const { AbbyPlugin, useAbby, useFeatureFlag, useRemoteConfig } =
-  createAbby(abbyConfig);
+export const {
+  AbbyPlugin,
+  useAbby,
+  useFeatureFlag,
+  useRemoteConfig,
+  getInitialData,
+  withDevtools,
+} = createAbby(abbyConfig);
 ```
 
 ### Install the plugin
@@ -168,6 +174,26 @@ export default defineNuxtPlugin(async (nuxtApp) => {
 ```
 
 ## Devtools
+
+Install the devtools package. `@tryabby/vue` does not install it:
+
+<Tabs items={["npm", "yarn", "pnpm"]}>
+  <Tab>
+    ```bash
+    npm i @tryabby/devtools
+    ```
+  </Tab>
+  <Tab>
+    ```bash
+    yarn add @tryabby/devtools
+    ```
+  </Tab>
+  <Tab>
+    ```bash
+    pnpm i @tryabby/devtools
+    ```
+  </Tab>
+</Tabs>
 
 ```vue
 <script setup lang="ts">
