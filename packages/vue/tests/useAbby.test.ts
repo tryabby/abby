@@ -241,7 +241,9 @@ describe("useAbby", () => {
   });
 
   it("does not expose a variant before the component mounts", async () => {
-    vi.spyOn(TestStorageService, "get").mockReturnValue("NewFooter");
+    const getSpy = vi
+      .spyOn(TestStorageService, "get")
+      .mockReturnValue("OldFooter");
 
     const { AbbyPlugin, useAbby, __abby__ } = createAbby({
       environments: [""],
@@ -300,6 +302,10 @@ describe("useAbby", () => {
     await setupStarted;
     // Project data changing while setup is suspended must not fill the
     // variant; the first render still has to be empty.
+    // Switch the stored variant so readVariant actually changes; a
+    // same-value init would not run the watcher and would miss a
+    // missing pre-mount guard.
+    getSpy.mockReturnValue("NewFooter");
     __abby__.init({
       tests: [{ name: "test", weights: [0, 1] }],
       flags: [],
@@ -311,6 +317,72 @@ describe("useAbby", () => {
     releaseSetup();
     await flushPromises();
     expect(variantRef?.value).toBe("NewFooter");
+  });
+
+  it("sends exactly one PING on mount and one per later variant change", async () => {
+    const getSpy = vi
+      .spyOn(TestStorageService, "get")
+      .mockReturnValue("NewFooter");
+    const sendSpy = vi
+      .spyOn(HttpService, "sendData")
+      .mockImplementation(() => undefined as any);
+
+    const { AbbyPlugin, useAbby, __abby__ } = createAbby({
+      environments: [""],
+      currentEnvironment: "",
+      projectId: "123",
+      tests: { test: { variants: ["OldFooter", "NewFooter"] } },
+    });
+
+    const { result } = withSetup(() => useAbby("test"), AbbyPlugin);
+    await nextTick();
+
+    const pings = () =>
+      sendSpy.mock.calls.filter((c) => c[0]?.type === AbbyEventType.PING);
+
+    expect(pings()).toHaveLength(1);
+    expect(pings()[0][0]).toEqual(
+      expect.objectContaining({
+        type: AbbyEventType.PING,
+        data: {
+          projectId: "123",
+          selectedVariant: "NewFooter",
+          testName: "test",
+        },
+      })
+    );
+
+    getSpy.mockReturnValue("OldFooter");
+    __abby__.init({
+      tests: [{ name: "test", weights: [1, 1] }],
+      flags: [],
+      remoteConfig: [],
+    });
+    await nextTick();
+
+    expect(pings()).toHaveLength(2);
+    expect(pings()[1][0]).toEqual(
+      expect.objectContaining({
+        type: AbbyEventType.PING,
+        data: {
+          projectId: "123",
+          selectedVariant: "OldFooter",
+          testName: "test",
+        },
+      })
+    );
+
+    // A second change to the same variant must not send another PING.
+    __abby__.init({
+      tests: [{ name: "test", weights: [1, 1] }],
+      flags: [],
+      remoteConfig: [],
+    });
+    await nextTick();
+    expect(pings()).toHaveLength(2);
+
+    result.onAct();
+    expect(pings()).toHaveLength(2);
   });
 
   it("throws a helpful error without the plugin", () => {
