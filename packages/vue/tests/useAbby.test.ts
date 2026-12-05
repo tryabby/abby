@@ -157,6 +157,89 @@ describe("useAbby", () => {
     expect(wrapper.text()).toBe("New footer");
   });
 
+  it("does not send a PING before the component mounts", async () => {
+    vi.spyOn(TestStorageService, "get").mockReturnValue("NewFooter");
+    const sendSpy = vi
+      .spyOn(HttpService, "sendData")
+      .mockImplementation(() => undefined as any);
+
+    const { AbbyPlugin, useAbby, __abby__ } = createAbby({
+      environments: [""],
+      currentEnvironment: "",
+      projectId: "123",
+      tests: { test: { variants: ["OldFooter", "NewFooter"] } },
+    });
+
+    const { Suspense } = await import("vue");
+    const { flushPromises } = await import("@vue/test-utils");
+
+    let releaseSetup!: () => void;
+    const setupReleased = new Promise<void>((r) => {
+      releaseSetup = r;
+    });
+    let setupRan!: () => void;
+    const setupStarted = new Promise<void>((r) => {
+      setupRan = r;
+    });
+
+    const AsyncChild = defineComponent({
+      async setup() {
+        const { variant } = useAbby("test");
+        setupRan();
+        await setupReleased;
+        return () => h("div", variant.value);
+      },
+    });
+
+    mount(
+      defineComponent({
+        setup() {
+          return () => h(Suspense, null, { default: () => h(AsyncChild) });
+        },
+      }),
+      {
+        global: {
+          plugins: [
+            [
+              AbbyPlugin,
+              {
+                initialData: {
+                  tests: [{ name: "test", weights: [1, 1] }],
+                  flags: [],
+                  remoteConfig: [],
+                },
+              },
+            ],
+          ],
+        },
+      }
+    );
+
+    await setupStarted;
+    // Project data arriving/changing before mount must not send a PING.
+    __abby__.init({
+      tests: [{ name: "test", weights: [0, 1] }],
+      flags: [],
+      remoteConfig: [],
+    });
+    await nextTick();
+    expect(sendSpy).not.toHaveBeenCalled();
+
+    releaseSetup();
+    await flushPromises();
+    await vi.waitFor(() => expect(sendSpy).toHaveBeenCalled());
+    expect(sendSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: AbbyEventType.PING,
+        data: {
+          projectId: "123",
+          selectedVariant: "NewFooter",
+          testName: "test",
+        },
+      })
+    );
+  });
+
   it("throws a helpful error without the plugin", () => {
     const { useAbby } = createAbby({
       environments: [""],

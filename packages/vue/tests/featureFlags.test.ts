@@ -100,3 +100,49 @@ describe("useFeatureFlag", () => {
     expect(result.value).toBe(true);
   });
 });
+
+  it("uses the configured fallback when a flag is omitted from the snapshot", () => {
+    const { AbbyPlugin, useFeatureFlag } = createAbby({
+      environments: [""],
+      currentEnvironment: "",
+      projectId: "123",
+      flags: ["newFeature"],
+      settings: {
+        flags: {
+          fallbackValues: { newFeature: true },
+        },
+      },
+    });
+
+    const { result } = withSetup(() => useFeatureFlag("newFeature"), AbbyPlugin, {
+      initialData: {
+        tests: [],
+        flags: [],
+        remoteConfig: [],
+      },
+    });
+    expect(result.value).toBe(true);
+  });
+
+  it("keeps a fetched false rather than falling back", () => {
+    const { AbbyPlugin, useFeatureFlag } = createAbby({
+      environments: [""],
+      currentEnvironment: "",
+      projectId: "123",
+      flags: ["newFeature"],
+      settings: {
+        flags: {
+          fallbackValues: { newFeature: true },
+        },
+      },
+    });
+
+    const { result } = withSetup(() => useFeatureFlag("newFeature"), AbbyPlugin, {
+      initialData: {
+        tests: [],
+        flags: [{ name: "newFeature", value: false }],
+        remoteConfig: [],
+      },
+    });
+    expect(result.value).toBe(false);
+  });

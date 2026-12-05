@@ -36,11 +36,11 @@ const {
 describe("useAbby types", () => {
   it("narrows the variant", () => {
     withSetup(() => {
-      expectTypeOf(
-        useAbby("test").variant.value
-      ).toEqualTypeOf<"ONLY_ONE_VARIANT">();
+      expectTypeOf(useAbby("test").variant.value).toEqualTypeOf<
+        "ONLY_ONE_VARIANT" | ""
+      >();
       expectTypeOf(useAbby("test2").variant.value).toEqualTypeOf<
-        (typeof test2Variants)[number]
+        (typeof test2Variants)[number] | ""
       >();
       expectTypeOf(useAbby("test2").onAct).toEqualTypeOf<() => void>();
     }, AbbyPlugin);
@@ -54,7 +54,7 @@ describe("useAbby types", () => {
         TomsText: 3,
         TimsText: 4,
       });
-      expectTypeOf(variant.value).toEqualTypeOf<1 | 2 | 3 | 4>();
+      expectTypeOf(variant.value).toEqualTypeOf<1 | 2 | 3 | 4 | undefined>();
       expectTypeOf(
         getABTestValue("test", { ONLY_ONE_VARIANT: "x" })
       ).toEqualTypeOf<"x">();

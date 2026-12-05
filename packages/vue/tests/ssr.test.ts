@@ -46,3 +46,44 @@ describe("server side rendering", () => {
     expect(html).toContain("<button>Buy now</button>");
   });
 });
+
+  it("isolates Abby state across concurrent server requests", async () => {
+    const { AbbyPlugin, useFeatureFlag, getFeatureFlagValue } =
+      createAbby({
+        environments: [""],
+        currentEnvironment: "",
+        projectId: "123",
+        flags: ["newFeature"],
+      });
+
+    const renderWith = async (enabled: boolean) => {
+      // Start each render in its own async context so enterWith stays isolated.
+      await Promise.resolve();
+      const app = createSSRApp(
+        defineComponent({
+          setup() {
+            const newFeature = useFeatureFlag("newFeature");
+            const fromGetter = getFeatureFlagValue("newFeature");
+            return () =>
+              h("p", `${newFeature.value ? "on" : "off"}:${fromGetter ? "on" : "off"}`);
+          },
+        })
+      );
+      app.use(AbbyPlugin, {
+        initialData: {
+          tests: [],
+          flags: [{ name: "newFeature", value: enabled }],
+          remoteConfig: [],
+        },
+      });
+      return renderToString(app);
+    };
+
+    const [on, off] = await Promise.all([
+      Promise.resolve().then(() => renderWith(true)),
+      Promise.resolve().then(() => renderWith(false)),
+    ]);
+
+    expect(on).toContain("on:on");
+    expect(off).toContain("off:off");
+  });

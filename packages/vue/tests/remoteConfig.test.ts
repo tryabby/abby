@@ -44,3 +44,56 @@ describe("useRemoteConfig", () => {
     ]);
   });
 });
+
+  it("uses the configured fallback when a remote config is omitted", () => {
+    const { AbbyPlugin, useRemoteConfig } = createAbby({
+      environments: [""],
+      currentEnvironment: "",
+      projectId: "123",
+      remoteConfig: { buttonText: "String" },
+      settings: {
+        remoteConfig: {
+          fallbackValues: { buttonText: "Buy now" },
+        },
+      },
+    });
+
+    const { result } = withSetup(
+      () => useRemoteConfig("buttonText"),
+      AbbyPlugin,
+      {
+        initialData: {
+          tests: [],
+          flags: [],
+          remoteConfig: [],
+        },
+      }
+    );
+    expect(result.value).toBe("Buy now");
+  });
+
+  it("uses the type default when a remote config is omitted without a fallback", () => {
+    const { AbbyPlugin, useRemoteConfig } = createAbby({
+      environments: [""],
+      currentEnvironment: "",
+      projectId: "123",
+      remoteConfig: { buttonText: "String", count: "Number" },
+    });
+
+    const { result } = withSetup(
+      () => ({
+        str: useRemoteConfig("buttonText"),
+        num: useRemoteConfig("count"),
+      }),
+      AbbyPlugin,
+      {
+        initialData: {
+          tests: [],
+          flags: [],
+          remoteConfig: [],
+        },
+      }
+    );
+    expect(result.str.value).toBe("");
+    expect(result.num.value).toBe(0);
+  });
