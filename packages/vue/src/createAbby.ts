@@ -4,12 +4,12 @@ import {
   type AbbyConfig,
   type AbbyDataResponse,
   AbbyEventType,
-  getDefaultRemoteConfigValue,
   HttpService,
   type RemoteConfigValueString,
   type RemoteConfigValueStringToType,
   type StorageServiceOptions,
   type ValidatorType,
+  getDefaultRemoteConfigValue,
 } from "@tryabby/core";
 import type { Infer } from "@tryabby/core/validation";
 import type { AbbyDevtoolProps, DevtoolsFactory } from "@tryabby/devtools";
@@ -56,31 +56,6 @@ export type withDevtoolsFunction = (
     dangerouslyForceShow?: boolean;
   }
 ) => Component;
-
-type AsyncLocalStorageLike<T> = {
-  getStore(): T | undefined;
-  enterWith(value: T): void;
-};
-
-function getAsyncLocalStorageConstructor():
-  | (new <T>() => AsyncLocalStorageLike<T>)
-  | undefined {
-  // Only available during SSR. Avoid a static `node:async_hooks` import so
-  // the browser bundle does not pull in a Node builtin.
-  if (typeof process === "undefined" || typeof window !== "undefined") {
-    return undefined;
-  }
-  try {
-    const proc = process as typeof process & {
-      getBuiltinModule?: (name: string) => {
-        AsyncLocalStorage: new <T>() => AsyncLocalStorageLike<T>;
-      };
-    };
-    return proc.getBuiltinModule?.("async_hooks")?.AsyncLocalStorage;
-  } catch {
-    return undefined;
-  }
-}
 
 export function createAbby<
   const FlagName extends string,
@@ -162,13 +137,21 @@ export function createAbby<
 
   const sharedAbby = createAbbyInstance();
 
-  const AsyncLocalStorageCtor = getAsyncLocalStorageConstructor();
-  const requestAbby = AsyncLocalStorageCtor
-    ? new AsyncLocalStorageCtor<AbbyInstance>()
-    : undefined;
+  // The instance installed for an app is provided to that app, so every
+  // lookup made in its injection context (component setup, render, or
+  // `app.runWithContext`) reads the app's own instance. This does not depend
+  // on async context propagation, so it also works when the plugin is
+  // installed after an `await` (e.g. an async Nuxt plugin) or when several
+  // server apps are installed before they render.
+  const AbbyInstanceKey: InjectionKey<AbbyInstance> = Symbol("abby-instance");
 
-  const currentAbby = (): AbbyInstance =>
-    requestAbby?.getStore() ?? sharedAbby;
+  const currentAbby = (): AbbyInstance => {
+    if (hasInjectionContext()) {
+      const injected = inject(AbbyInstanceKey, null);
+      if (injected) return injected;
+    }
+    return sharedAbby;
+  };
 
   const getProjectDataRequestOptions = () => ({
     projectId: config.projectId,
@@ -211,9 +194,6 @@ export function createAbby<
       // installs cannot leak flags, tests, remote config, user
       // properties, or listeners. The client keeps the shared instance.
       const instance = isServer ? createAbbyInstance() : sharedAbby;
-      if (isServer) {
-        requestAbby?.enterWith(instance);
-      }
 
       const data = shallowRef<AbbyProjectData>(
         options?.initialData
@@ -237,6 +217,7 @@ export function createAbby<
       }
 
       app.provide(AbbyInjectionKey, data);
+      app.provide(AbbyInstanceKey, instance);
 
       const originalUnmount = app.unmount.bind(app);
       app.unmount = () => {
@@ -265,6 +246,7 @@ export function createAbby<
     onAct: () => void;
   } => {
     const data = useAbbyData();
+    const abby = currentAbby();
 
     // always render an empty string before mount to avoid SSR hydration
     // mismatches because the server doesn't know which variant to render
@@ -276,7 +258,7 @@ export function createAbby<
     const syncVariant = () => {
       const newVariant =
         readVariant() ??
-        currentAbby().getProjectData().tests[name as unknown as TestName]
+        abby.getProjectData().tests[name as unknown as TestName]
           ?.selectedVariant;
       // should never be undefined after mount
       if (newVariant !== undefined) {
@@ -364,11 +346,12 @@ export function createAbby<
 
   const useFeatureFlag = (name: FlagName): ComputedRef<boolean> => {
     const data = useAbbyData();
+    const abby = currentAbby();
     return computed(() => {
       // Stay reactive to the snapshot, then resolve through core so a
       // missing flag uses the configured fallback and a fetched `false` is kept.
       void data.value.flags[name];
-      return currentAbby().getFeatureFlag(name);
+      return abby.getFeatureFlag(name);
     });
   };
 
@@ -390,30 +373,51 @@ export function createAbby<
     Config extends RemoteConfig[T],
   >(
     remoteConfigName: T,
-    snapshot: AbbyProjectData
+    snapshot: AbbyProjectData,
+    abby: AbbyInstance
   ): RemoteConfigValueStringToType<Config> => {
     const entry = snapshot.remoteConfig[remoteConfigName];
     if (entry !== undefined) {
       return entry.value as RemoteConfigValueStringToType<Config>;
     }
 
-    const fallback =
-      config.settings?.remoteConfig?.fallbackValues?.[remoteConfigName];
-    if (fallback !== undefined) {
-      return fallback as RemoteConfigValueStringToType<Config>;
-    }
-
+    // Missing entry: core applies the same precedence the other integrations
+    // use (local override, then development `devOverrides`, then
+    // `fallbackValues`, then the configured default). Core only dereferences
+    // the absent stored value when none of those apply, so call it when one
+    // of the configured values exists and guard the remaining case, where
+    // only a local (devtools) override can supply a value.
     const configType = config.remoteConfig?.[remoteConfigName];
+    const devOverride =
+      process.env.NODE_ENV === "development"
+        ? (
+            config.settings?.remoteConfig?.devOverrides as
+              | Record<string, unknown>
+              | undefined
+          )?.[remoteConfigName]
+        : undefined;
+    const hasFallback =
+      remoteConfigName in (config.settings?.remoteConfig?.fallbackValues ?? {});
     const defaultValue = configType
       ? config.settings?.remoteConfig?.defaultValues?.[configType]
       : undefined;
-    if (defaultValue != null) {
-      return defaultValue as RemoteConfigValueStringToType<Config>;
+
+    if (devOverride != null || hasFallback || defaultValue != null) {
+      return abby.getRemoteConfig(
+        remoteConfigName
+      ) as RemoteConfigValueStringToType<Config>;
     }
 
-    return getDefaultRemoteConfigValue(
-      configType ?? "String"
-    ) as RemoteConfigValueStringToType<Config>;
+    try {
+      return abby.getRemoteConfig(
+        remoteConfigName
+      ) as RemoteConfigValueStringToType<Config>;
+    } catch {
+      // no override, fallback, or default: use the type default
+      return getDefaultRemoteConfigValue(
+        configType ?? "String"
+      ) as RemoteConfigValueStringToType<Config>;
+    }
   };
 
   const useRemoteConfig = <
@@ -423,7 +427,10 @@ export function createAbby<
     remoteConfigName: T
   ): ComputedRef<RemoteConfigValueStringToType<Config>> => {
     const data = useAbbyData();
-    return computed(() => resolveRemoteConfig(remoteConfigName, data.value));
+    const abby = currentAbby();
+    return computed(() =>
+      resolveRemoteConfig(remoteConfigName, data.value, abby)
+    );
   };
 
   /**
@@ -455,10 +462,8 @@ export function createAbby<
   >(
     remoteConfigName: T
   ): RemoteConfigValueStringToType<Config> => {
-    return resolveRemoteConfig(
-      remoteConfigName,
-      currentAbby().getProjectData()
-    );
+    const abby = currentAbby();
+    return resolveRemoteConfig(remoteConfigName, abby.getProjectData(), abby);
   };
 
   const getABTestValue = <
@@ -490,6 +495,7 @@ export function createAbby<
     return defineComponent({
       name: "AbbyDevtools",
       setup() {
+        const abby = currentAbby();
         let destroy: (() => void) | undefined;
 
         onMounted(() => {
@@ -499,7 +505,7 @@ export function createAbby<
           ) {
             return;
           }
-          destroy = factory.create({ ...props, abby: currentAbby() });
+          destroy = factory.create({ ...props, abby });
         });
 
         onBeforeUnmount(() => {
