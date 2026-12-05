@@ -1,0 +1,447 @@
+import {
+  type ABConfig,
+  Abby,
+  type AbbyConfig,
+  type AbbyDataResponse,
+  AbbyEventType,
+  HttpService,
+  type RemoteConfigValueString,
+  type RemoteConfigValueStringToType,
+  type ValidatorType,
+} from "@tryabby/core";
+import type { Infer } from "@tryabby/core/validation";
+import type { AbbyDevtoolProps, DevtoolsFactory } from "@tryabby/devtools";
+import {
+  type App,
+  type Component,
+  type ComputedRef,
+  type InjectionKey,
+  type Plugin,
+  type ShallowRef,
+  computed,
+  defineComponent,
+  getCurrentInstance,
+  hasInjectionContext,
+  inject,
+  onBeforeUnmount,
+  onMounted,
+  shallowRef,
+  watch,
+} from "vue";
+import {
+  FlagStorageService,
+  RemoteConfigStorageService,
+  TestStorageService,
+} from "./StorageService";
+
+export type ABTestReturnValue<Lookup, TestVariant> = Lookup extends undefined
+  ? TestVariant
+  : TestVariant extends keyof Lookup
+    ? Lookup[TestVariant]
+    : never;
+
+export type AbbyPluginOptions = {
+  /**
+   * Project data that was already fetched (e.g. on the server with Nuxt).
+   * If it is passed, the plugin will not fetch the data again on the client.
+   */
+  initialData?: AbbyDataResponse;
+};
+
+export type withDevtoolsFunction = (
+  factory: DevtoolsFactory,
+  props: Omit<AbbyDevtoolProps, "abby"> & {
+    dangerouslyForceShow?: boolean;
+  }
+) => Component;
+
+export function createAbby<
+  const FlagName extends string,
+  const TestName extends string,
+  const Tests extends Record<TestName, ABConfig>,
+  const RemoteConfig extends Record<RemoteConfigName, RemoteConfigValueString>,
+  const RemoteConfigName extends Extract<keyof RemoteConfig, string>,
+  const User extends Record<string, ValidatorType> = Record<
+    string,
+    ValidatorType
+  >,
+>(
+  abbyConfig: AbbyConfig<
+    FlagName,
+    Tests,
+    string[],
+    RemoteConfigName,
+    RemoteConfig,
+    User
+  >
+) {
+  const abby = new Abby<
+    FlagName,
+    TestName,
+    Tests,
+    RemoteConfig,
+    RemoteConfigName,
+    string[],
+    User
+  >(
+    abbyConfig,
+    {
+      get: (key: string) => {
+        if (typeof window === "undefined") return null;
+        return TestStorageService.get(abbyConfig.projectId, key);
+      },
+      set: (key: string, value: any) => {
+        if (typeof window === "undefined" || config.cookies?.disableByDefault)
+          return;
+        TestStorageService.set(abbyConfig.projectId, key, value);
+      },
+    },
+    {
+      get: (key: string) => {
+        if (typeof window === "undefined") return null;
+        return FlagStorageService.get(abbyConfig.projectId, key);
+      },
+      set: (key: string, value: any) => {
+        if (typeof window === "undefined") return;
+        FlagStorageService.set(abbyConfig.projectId, key, value);
+      },
+    },
+    {
+      get: (key: string) => {
+        if (typeof window === "undefined") return null;
+        return RemoteConfigStorageService.get(abbyConfig.projectId, key);
+      },
+      set: (key: string, value: any) => {
+        if (typeof window === "undefined") return;
+        RemoteConfigStorageService.set(abbyConfig.projectId, key, value);
+      },
+    }
+  );
+
+  type AbbyProjectData = ReturnType<typeof abby.getProjectData>;
+
+  // we need to return the config as a const so that the types are narrowed
+  const config = abbyConfig;
+
+  const AbbyInjectionKey: InjectionKey<ShallowRef<AbbyProjectData>> =
+    Symbol("abby");
+
+  const useAbbyData = (): ShallowRef<AbbyProjectData> => {
+    const data = hasInjectionContext() ? inject(AbbyInjectionKey, null) : null;
+
+    if (!data) {
+      throw new Error(
+        "useAbbyData must be used within an app that installed the Abby plugin. Call app.use(AbbyPlugin) to fix this error."
+      );
+    }
+
+    return data;
+  };
+
+  /**
+   * Vue plugin that makes the Abby data available to all composables.
+   *
+   * @example
+   * const app = createApp(App);
+   * app.use(AbbyPlugin); // or app.use(AbbyPlugin, { initialData })
+   */
+  const AbbyPlugin: Plugin<[AbbyPluginOptions?]> = {
+    install(app: App, options?: AbbyPluginOptions) {
+      const data = shallowRef<AbbyProjectData>(
+        options?.initialData
+          ? abby.init(options.initialData)
+          : abby.getProjectData()
+      );
+
+      // subscribe to changes in the project data
+      const unsubscribe = abby.subscribe(() => {
+        data.value = abby.getProjectData();
+      });
+
+      // load the project data if it hasn't been passed in
+      if (!options?.initialData && typeof window !== "undefined") {
+        abby.loadProjectData().then((newData) => {
+          if (!newData) return;
+          data.value = newData;
+        });
+      }
+
+      app.provide(AbbyInjectionKey, data);
+
+      const originalUnmount = app.unmount.bind(app);
+      app.unmount = () => {
+        unsubscribe();
+        originalUnmount();
+      };
+    },
+  };
+
+  const useAbby = <
+    K extends keyof Tests,
+    TestVariant extends Tests[K]["variants"][number],
+    LookupValue,
+    const Lookup extends
+      | Record<TestVariant, LookupValue>
+      | undefined = undefined,
+  >(
+    name: K,
+    lookupObject?: Lookup
+  ): {
+    variant: ComputedRef<ABTestReturnValue<Lookup, TestVariant>>;
+    onAct: () => void;
+  } => {
+    const data = useAbbyData();
+
+    // always render an empty string before mount to avoid SSR hydration
+    // mismatches because the server doesn't know which variant to render
+    const selectedVariant = shallowRef("");
+
+    const readVariant = () =>
+      data.value.tests[name as unknown as TestName]?.selectedVariant;
+
+    const syncVariant = () => {
+      const newVariant =
+        readVariant() ??
+        abby.getProjectData().tests[name as unknown as TestName]
+          ?.selectedVariant;
+      // should never be undefined after mount
+      if (newVariant !== undefined) {
+        selectedVariant.value = newVariant;
+      }
+    };
+
+    if (getCurrentInstance()) {
+      onMounted(syncVariant);
+    } else {
+      syncVariant();
+    }
+
+    // listen to changes for the current variant
+    watch(readVariant, (newVariant) => {
+      if (newVariant !== undefined) {
+        selectedVariant.value = newVariant;
+      }
+    });
+
+    // send a ping whenever a variant is shown
+    watch(
+      selectedVariant,
+      (variant) => {
+        if (!name || !variant) return;
+        HttpService.sendData({
+          url: config.apiUrl,
+          type: AbbyEventType.PING,
+          data: {
+            projectId: config.projectId,
+            selectedVariant: variant,
+            testName: name as string,
+          },
+        });
+      },
+      { immediate: true }
+    );
+
+    /**
+     * This function can be called to indicate that something that
+     * uses the selected variant has been rendered.
+     * It will automatically send the selected variant to the server.
+     */
+    const onAct = () => {
+      if (!selectedVariant.value) return;
+
+      HttpService.sendData({
+        url: config.apiUrl,
+        type: AbbyEventType.ACT,
+        data: {
+          projectId: config.projectId,
+          selectedVariant: selectedVariant.value,
+          testName: name as string,
+        },
+      });
+    };
+
+    const variant = computed(() =>
+      lookupObject
+        ? lookupObject[selectedVariant.value as TestVariant]
+        : // Typescript fails here. If we cast selectedVariant to TestVariant
+          // it still assumes that it is a string. So we cast it to any instead
+          (selectedVariant.value as any)
+    ) as ComputedRef<ABTestReturnValue<Lookup, TestVariant>>;
+
+    return { variant, onAct };
+  };
+
+  const useFeatureFlag = (name: FlagName): ComputedRef<boolean> => {
+    const data = useAbbyData();
+    return computed(() => data.value.flags[name].value);
+  };
+
+  /**
+   * Returns an Array of all flags with their name and value
+   */
+  const useFeatureFlags = () => {
+    const data = useAbbyData();
+    return computed(() =>
+      (Object.keys(data.value.flags) as Array<FlagName>).map((flagName) => ({
+        name: flagName,
+        value: data.value.flags[flagName].value,
+      }))
+    );
+  };
+
+  const useRemoteConfig = <
+    T extends RemoteConfigName,
+    Config extends RemoteConfig[T],
+  >(
+    remoteConfigName: T
+  ): ComputedRef<RemoteConfigValueStringToType<Config>> => {
+    const data = useAbbyData();
+    return computed(
+      () =>
+        data.value.remoteConfig[remoteConfigName]
+          .value as RemoteConfigValueStringToType<Config>
+    );
+  };
+
+  /**
+   * Returns an Array of all remote config variables with their name and value
+   */
+  const useRemoteConfigVariables = () => {
+    const data = useAbbyData();
+    return computed(
+      () =>
+        (Object.keys(data.value.remoteConfig) as Array<RemoteConfigName>).map(
+          (configName) => ({
+            name: configName,
+            value: data.value.remoteConfig[configName].value,
+          })
+        ) as Array<{
+          name: RemoteConfigName;
+          value: RemoteConfigValueStringToType<RemoteConfig[RemoteConfigName]>;
+        }>
+    );
+  };
+
+  const getFeatureFlagValue = (name: FlagName) => {
+    return abby.getFeatureFlag(name);
+  };
+
+  const getRemoteConfig = <
+    T extends RemoteConfigName,
+    Config extends RemoteConfig[T],
+  >(
+    remoteConfigName: T
+  ): RemoteConfigValueStringToType<Config> => {
+    return abby.getRemoteConfig(remoteConfigName);
+  };
+
+  const getABTestValue = <
+    TestName extends keyof Tests,
+    TestVariant extends Tests[TestName]["variants"][number],
+    LookupValue,
+    const Lookup extends
+      | Record<TestVariant, LookupValue>
+      | undefined = undefined,
+  >(
+    testName: TestName,
+    lookupObject?: Lookup
+  ): ABTestReturnValue<Lookup, TestVariant> => {
+    const variant = abby.getTestVariant(testName);
+    // Typescript looses its typing here, so we cast as any in favor of having
+    // better type inference for the user
+    if (lookupObject === undefined) {
+      return variant as any;
+    }
+
+    return lookupObject[variant as TestVariant] as any;
+  };
+
+  /**
+   * Returns a renderless component that mounts the Abby devtools
+   * (only in development unless `dangerouslyForceShow` is set)
+   */
+  const withDevtools: withDevtoolsFunction = (factory, props) => {
+    return defineComponent({
+      name: "AbbyDevtools",
+      setup() {
+        let destroy: (() => void) | undefined;
+
+        onMounted(() => {
+          if (
+            !props?.dangerouslyForceShow &&
+            process.env.NODE_ENV !== "development"
+          ) {
+            return;
+          }
+          destroy = factory.create({ ...props, abby });
+        });
+
+        onBeforeUnmount(() => {
+          destroy?.();
+          destroy = undefined;
+        });
+
+        return () => null;
+      },
+    });
+  };
+
+  /**
+   * Simple helper function create a function that resets an AB test
+   * @param name the name of the test
+   * @returns A function that can be called to reset the test
+   */
+  const getABResetFunction = <T extends keyof Tests>(name: T) => {
+    return () => {
+      TestStorageService.remove(config.projectId, name as string);
+    };
+  };
+
+  /**
+   * Simple helper function to get a list of all variants for a given test
+   * @param name the name of the test
+   * @returns an array of all variants
+   */
+  const getVariants = <T extends keyof Tests>(name: T) => {
+    return abby.getVariants(name);
+  };
+
+  /**
+   * Fetches the project data from the Abby API. Use this on the server
+   * (e.g. in a Nuxt plugin) and pass the result to the plugin as `initialData`
+   * so the client doesn't need to fetch it again.
+   */
+  const getInitialData = () => {
+    return HttpService.getProjectData({
+      url: config.apiUrl,
+      projectId: config.projectId,
+      environment: config.currentEnvironment as string | undefined,
+    });
+  };
+
+  const updateUserProperties = (
+    user: Partial<{
+      -readonly [K in keyof User]: Infer<User[K]>;
+    }>
+  ) => {
+    abby.updateUserProperties(user);
+  };
+
+  return {
+    AbbyPlugin,
+    useAbby,
+    useFeatureFlag,
+    useFeatureFlags,
+    useRemoteConfig,
+    useRemoteConfigVariables,
+    getFeatureFlagValue,
+    getRemoteConfig,
+    getABTestValue,
+    getABResetFunction,
+    getVariants,
+    updateUserProperties,
+    getInitialData,
+    withDevtools,
+    __abby__: abby,
+  };
+}
