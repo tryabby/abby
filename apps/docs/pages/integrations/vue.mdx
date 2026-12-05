@@ -172,7 +172,7 @@ const buttonText = useRemoteConfig("customButtonText");
 `getFeatureFlagValue`, `getRemoteConfig`, `getABTestValue`, `getVariants` and `getABResetFunction` can be used outside of components.
 
 <Callout>
-  On the server every request gets its own Abby instance, provided to the app that installed the plugin. Composables read that app's instance. To call a standalone getter outside a component during SSR, run it in the app's context so it reads the same instance: `app.runWithContext(() => getFeatureFlagValue("newFeature"))` (in Nuxt: `nuxtApp.vueApp.runWithContext(...)`). Without an app context the getters use the shared client instance.
+  On the server every request gets its own Abby instance, provided to the app that installed the plugin. Composables read that app's instance. Standalone helpers (`getFeatureFlagValue`, `getRemoteConfig`, `getABTestValue`, `getVariants`, `updateUserProperties`, and so on) must run in that app's context during SSR: `app.runWithContext(() => getFeatureFlagValue("newFeature"))` or `app.runWithContext(() => updateUserProperties({ ... }))` (in Nuxt: `nuxtApp.vueApp.runWithContext(...)`). A context-free call on the server throws, so it cannot silently update a different instance. On the client the plugin installs the shared instance, so a context-free call is fine.
 </Callout>
 
 ## Nuxt
