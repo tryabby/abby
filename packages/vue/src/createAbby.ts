@@ -4,9 +4,11 @@ import {
   type AbbyConfig,
   type AbbyDataResponse,
   AbbyEventType,
+  getDefaultRemoteConfigValue,
   HttpService,
   type RemoteConfigValueString,
   type RemoteConfigValueStringToType,
+  type StorageServiceOptions,
   type ValidatorType,
 } from "@tryabby/core";
 import type { Infer } from "@tryabby/core/validation";
@@ -45,7 +47,7 @@ export type AbbyPluginOptions = {
    * Project data that was already fetched (e.g. on the server with Nuxt).
    * If it is passed, the plugin will not fetch the data again on the client.
    */
-  initialData?: AbbyDataResponse;
+  initialData?: AbbyDataResponse | null;
 };
 
 export type withDevtoolsFunction = (
@@ -54,6 +56,31 @@ export type withDevtoolsFunction = (
     dangerouslyForceShow?: boolean;
   }
 ) => Component;
+
+type AsyncLocalStorageLike<T> = {
+  getStore(): T | undefined;
+  enterWith(value: T): void;
+};
+
+function getAsyncLocalStorageConstructor():
+  | (new <T>() => AsyncLocalStorageLike<T>)
+  | undefined {
+  // Only available during SSR. Avoid a static `node:async_hooks` import so
+  // the browser bundle does not pull in a Node builtin.
+  if (typeof process === "undefined" || typeof window !== "undefined") {
+    return undefined;
+  }
+  try {
+    const proc = process as typeof process & {
+      getBuiltinModule?: (name: string) => {
+        AsyncLocalStorage: new <T>() => AsyncLocalStorageLike<T>;
+      };
+    };
+    return proc.getBuiltinModule?.("async_hooks")?.AsyncLocalStorage;
+  } catch {
+    return undefined;
+  }
+}
 
 export function createAbby<
   const FlagName extends string,
@@ -75,7 +102,7 @@ export function createAbby<
     User
   >
 ) {
-  const abby = new Abby<
+  type AbbyInstance = Abby<
     FlagName,
     TestName,
     Tests,
@@ -83,45 +110,77 @@ export function createAbby<
     RemoteConfigName,
     string[],
     User
-  >(
-    abbyConfig,
-    {
-      get: (key: string) => {
-        if (typeof window === "undefined") return null;
-        return TestStorageService.get(abbyConfig.projectId, key);
-      },
-      set: (key: string, value: any) => {
-        if (typeof window === "undefined" || config.cookies?.disableByDefault)
-          return;
-        TestStorageService.set(abbyConfig.projectId, key, value);
-      },
-    },
-    {
-      get: (key: string) => {
-        if (typeof window === "undefined") return null;
-        return FlagStorageService.get(abbyConfig.projectId, key);
-      },
-      set: (key: string, value: any) => {
-        if (typeof window === "undefined") return;
-        FlagStorageService.set(abbyConfig.projectId, key, value);
-      },
-    },
-    {
-      get: (key: string) => {
-        if (typeof window === "undefined") return null;
-        return RemoteConfigStorageService.get(abbyConfig.projectId, key);
-      },
-      set: (key: string, value: any) => {
-        if (typeof window === "undefined") return;
-        RemoteConfigStorageService.set(abbyConfig.projectId, key, value);
-      },
-    }
-  );
-
-  type AbbyProjectData = ReturnType<typeof abby.getProjectData>;
+  >;
 
   // we need to return the config as a const so that the types are narrowed
   const config = abbyConfig;
+
+  const testStorage = {
+    get: (key: string) => {
+      if (typeof window === "undefined") return null;
+      return TestStorageService.get(abbyConfig.projectId, key);
+    },
+    set: (key: string, value: any, options?: StorageServiceOptions) => {
+      if (typeof window === "undefined" || config.cookies?.disableByDefault)
+        return;
+      TestStorageService.set(abbyConfig.projectId, key, value, options);
+    },
+  };
+
+  const flagStorage = {
+    get: (key: string) => {
+      if (typeof window === "undefined") return null;
+      return FlagStorageService.get(abbyConfig.projectId, key);
+    },
+    set: (key: string, value: any) => {
+      if (typeof window === "undefined") return;
+      FlagStorageService.set(abbyConfig.projectId, key, value);
+    },
+  };
+
+  const remoteConfigStorage = {
+    get: (key: string) => {
+      if (typeof window === "undefined") return null;
+      return RemoteConfigStorageService.get(abbyConfig.projectId, key);
+    },
+    set: (key: string, value: any) => {
+      if (typeof window === "undefined") return;
+      RemoteConfigStorageService.set(abbyConfig.projectId, key, value);
+    },
+  };
+
+  const createAbbyInstance = (): AbbyInstance =>
+    new Abby<
+      FlagName,
+      TestName,
+      Tests,
+      RemoteConfig,
+      RemoteConfigName,
+      string[],
+      User
+    >(abbyConfig, testStorage, flagStorage, remoteConfigStorage);
+
+  const sharedAbby = createAbbyInstance();
+
+  const AsyncLocalStorageCtor = getAsyncLocalStorageConstructor();
+  const requestAbby = AsyncLocalStorageCtor
+    ? new AsyncLocalStorageCtor<AbbyInstance>()
+    : undefined;
+
+  const currentAbby = (): AbbyInstance =>
+    requestAbby?.getStore() ?? sharedAbby;
+
+  const getProjectDataRequestOptions = () => ({
+    projectId: config.projectId,
+    environment: config.currentEnvironment as string,
+    url: config.apiUrl,
+    fetch: config.fetch,
+    __experimentalCdnUrl: config.__experimentalCdnUrl
+      ? `${config.__experimentalCdnUrl}/${config.projectId}/${config.currentEnvironment}`
+      : undefined,
+  });
+
+  type AbbyProjectData = ReturnType<AbbyInstance["getProjectData"]>;
 
   const AbbyInjectionKey: InjectionKey<ShallowRef<AbbyProjectData>> =
     Symbol("abby");
@@ -147,22 +206,33 @@ export function createAbby<
    */
   const AbbyPlugin: Plugin<[AbbyPluginOptions?]> = {
     install(app: App, options?: AbbyPluginOptions) {
+      const isServer = typeof window === "undefined";
+      // Each server request gets an isolated instance so overlapping
+      // installs cannot leak flags, tests, remote config, user
+      // properties, or listeners. The client keeps the shared instance.
+      const instance = isServer ? createAbbyInstance() : sharedAbby;
+      if (isServer) {
+        requestAbby?.enterWith(instance);
+      }
+
       const data = shallowRef<AbbyProjectData>(
         options?.initialData
-          ? abby.init(options.initialData)
-          : abby.getProjectData()
+          ? instance.init(options.initialData)
+          : instance.getProjectData()
       );
 
       // subscribe to changes in the project data
-      const unsubscribe = abby.subscribe(() => {
-        data.value = abby.getProjectData();
+      const unsubscribe = instance.subscribe(() => {
+        data.value = instance.getProjectData();
       });
 
       // load the project data if it hasn't been passed in
       if (!options?.initialData && typeof window !== "undefined") {
-        abby.loadProjectData().then((newData) => {
+        instance.loadProjectData().then((newData) => {
           if (!newData) return;
-          data.value = newData;
+          // Read live state so later user-property updates and cookie
+          // overrides are not overwritten by the snapshot init built.
+          data.value = instance.getProjectData();
         });
       }
 
@@ -187,7 +257,11 @@ export function createAbby<
     name: K,
     lookupObject?: Lookup
   ): {
-    variant: ComputedRef<ABTestReturnValue<Lookup, TestVariant>>;
+    variant: ComputedRef<
+      Lookup extends undefined
+        ? ABTestReturnValue<Lookup, TestVariant> | ""
+        : ABTestReturnValue<Lookup, TestVariant> | undefined
+    >;
     onAct: () => void;
   } => {
     const data = useAbbyData();
@@ -202,7 +276,7 @@ export function createAbby<
     const syncVariant = () => {
       const newVariant =
         readVariant() ??
-        abby.getProjectData().tests[name as unknown as TestName]
+        currentAbby().getProjectData().tests[name as unknown as TestName]
           ?.selectedVariant;
       // should never be undefined after mount
       if (newVariant !== undefined) {
@@ -210,8 +284,33 @@ export function createAbby<
       }
     };
 
+    const sendPing = (variant: string) => {
+      if (!name || !variant) return;
+      HttpService.sendData({
+        url: config.apiUrl,
+        type: AbbyEventType.PING,
+        data: {
+          projectId: config.projectId,
+          selectedVariant: variant,
+          testName: name as string,
+        },
+      });
+    };
+
+    let hasMounted = false;
+
     if (getCurrentInstance()) {
-      onMounted(syncVariant);
+      onMounted(() => {
+        const previous = selectedVariant.value;
+        syncVariant();
+        hasMounted = true;
+        // If the variant was already chosen before mount, the watcher
+        // will not fire, so ping it here. A change from "" is pinged by
+        // the watcher after this hook, once hasMounted is true.
+        if (selectedVariant.value && selectedVariant.value === previous) {
+          sendPing(selectedVariant.value);
+        }
+      });
     } else {
       syncVariant();
     }
@@ -223,23 +322,11 @@ export function createAbby<
       }
     });
 
-    // send a ping whenever a variant is shown
-    watch(
-      selectedVariant,
-      (variant) => {
-        if (!name || !variant) return;
-        HttpService.sendData({
-          url: config.apiUrl,
-          type: AbbyEventType.PING,
-          data: {
-            projectId: config.projectId,
-            selectedVariant: variant,
-            testName: name as string,
-          },
-        });
-      },
-      { immediate: true }
-    );
+    // send a ping whenever a variant is shown after mount
+    watch(selectedVariant, (variant, previous) => {
+      if (!hasMounted || !variant || variant === previous) return;
+      sendPing(variant);
+    });
 
     /**
      * This function can be called to indicate that something that
@@ -266,14 +353,23 @@ export function createAbby<
         : // Typescript fails here. If we cast selectedVariant to TestVariant
           // it still assumes that it is a string. So we cast it to any instead
           (selectedVariant.value as any)
-    ) as ComputedRef<ABTestReturnValue<Lookup, TestVariant>>;
+    ) as ComputedRef<
+      Lookup extends undefined
+        ? ABTestReturnValue<Lookup, TestVariant> | ""
+        : ABTestReturnValue<Lookup, TestVariant> | undefined
+    >;
 
     return { variant, onAct };
   };
 
   const useFeatureFlag = (name: FlagName): ComputedRef<boolean> => {
     const data = useAbbyData();
-    return computed(() => data.value.flags[name].value);
+    return computed(() => {
+      // Stay reactive to the snapshot, then resolve through core so a
+      // missing flag uses the configured fallback and a fetched `false` is kept.
+      void data.value.flags[name];
+      return currentAbby().getFeatureFlag(name);
+    });
   };
 
   /**
@@ -289,6 +385,37 @@ export function createAbby<
     );
   };
 
+  const resolveRemoteConfig = <
+    T extends RemoteConfigName,
+    Config extends RemoteConfig[T],
+  >(
+    remoteConfigName: T,
+    snapshot: AbbyProjectData
+  ): RemoteConfigValueStringToType<Config> => {
+    const entry = snapshot.remoteConfig[remoteConfigName];
+    if (entry !== undefined) {
+      return entry.value as RemoteConfigValueStringToType<Config>;
+    }
+
+    const fallback =
+      config.settings?.remoteConfig?.fallbackValues?.[remoteConfigName];
+    if (fallback !== undefined) {
+      return fallback as RemoteConfigValueStringToType<Config>;
+    }
+
+    const configType = config.remoteConfig?.[remoteConfigName];
+    const defaultValue = configType
+      ? config.settings?.remoteConfig?.defaultValues?.[configType]
+      : undefined;
+    if (defaultValue != null) {
+      return defaultValue as RemoteConfigValueStringToType<Config>;
+    }
+
+    return getDefaultRemoteConfigValue(
+      configType ?? "String"
+    ) as RemoteConfigValueStringToType<Config>;
+  };
+
   const useRemoteConfig = <
     T extends RemoteConfigName,
     Config extends RemoteConfig[T],
@@ -296,11 +423,7 @@ export function createAbby<
     remoteConfigName: T
   ): ComputedRef<RemoteConfigValueStringToType<Config>> => {
     const data = useAbbyData();
-    return computed(
-      () =>
-        data.value.remoteConfig[remoteConfigName]
-          .value as RemoteConfigValueStringToType<Config>
-    );
+    return computed(() => resolveRemoteConfig(remoteConfigName, data.value));
   };
 
   /**
@@ -323,7 +446,7 @@ export function createAbby<
   };
 
   const getFeatureFlagValue = (name: FlagName) => {
-    return abby.getFeatureFlag(name);
+    return currentAbby().getFeatureFlag(name);
   };
 
   const getRemoteConfig = <
@@ -332,7 +455,10 @@ export function createAbby<
   >(
     remoteConfigName: T
   ): RemoteConfigValueStringToType<Config> => {
-    return abby.getRemoteConfig(remoteConfigName);
+    return resolveRemoteConfig(
+      remoteConfigName,
+      currentAbby().getProjectData()
+    );
   };
 
   const getABTestValue = <
@@ -346,7 +472,7 @@ export function createAbby<
     testName: TestName,
     lookupObject?: Lookup
   ): ABTestReturnValue<Lookup, TestVariant> => {
-    const variant = abby.getTestVariant(testName);
+    const variant = currentAbby().getTestVariant(testName);
     // Typescript looses its typing here, so we cast as any in favor of having
     // better type inference for the user
     if (lookupObject === undefined) {
@@ -373,7 +499,7 @@ export function createAbby<
           ) {
             return;
           }
-          destroy = factory.create({ ...props, abby });
+          destroy = factory.create({ ...props, abby: currentAbby() });
         });
 
         onBeforeUnmount(() => {
@@ -403,7 +529,7 @@ export function createAbby<
    * @returns an array of all variants
    */
   const getVariants = <T extends keyof Tests>(name: T) => {
-    return abby.getVariants(name);
+    return currentAbby().getVariants(name);
   };
 
   /**
@@ -412,11 +538,7 @@ export function createAbby<
    * so the client doesn't need to fetch it again.
    */
   const getInitialData = () => {
-    return HttpService.getProjectData({
-      url: config.apiUrl,
-      projectId: config.projectId,
-      environment: config.currentEnvironment as string | undefined,
-    });
+    return HttpService.getProjectData(getProjectDataRequestOptions());
   };
 
   const updateUserProperties = (
@@ -424,7 +546,7 @@ export function createAbby<
       -readonly [K in keyof User]: Infer<User[K]>;
     }>
   ) => {
-    abby.updateUserProperties(user);
+    currentAbby().updateUserProperties(user);
   };
 
   return {
@@ -442,6 +564,8 @@ export function createAbby<
     updateUserProperties,
     getInitialData,
     withDevtools,
-    __abby__: abby,
+    get __abby__() {
+      return currentAbby();
+    },
   };
 }
