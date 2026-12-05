@@ -6,7 +6,13 @@ export function parseCookies(cookieHeader: string) {
   // biome-ignore lint/suspicious/noImplicitAnyLet:>
   for (let m; (m = cookieRegexp.exec(cookieHeader)); ) {
     const [, cookieName, cookieValue] = m;
-    cookies[decodeURIComponent(cookieName)] = decodeURIComponent(cookieValue);
+    try {
+      cookies[decodeURIComponent(cookieName)] = decodeURIComponent(cookieValue);
+    } catch {
+      // Skip cookies that fail to decode (e.g. a value of "100%") so
+      // the remaining valid cookies can still be applied.
+      continue;
+    }
   }
 
   return cookies;
