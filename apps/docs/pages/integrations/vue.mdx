@@ -1,0 +1,187 @@
+import { Tab, Tabs, Callout } from "nextra-theme-docs";
+
+# Vue
+
+Our Vue integration works with Vue 3 (3.3 or newer). It works with SPAs, server side rendered apps and with Nuxt 3.
+
+## Installation
+
+To get started make sure to install the package using your favorite package manager.
+
+<Tabs items={["npm", "yarn", "pnpm"]}>
+  <Tab>
+    ```bash
+    npm i @tryabby/vue
+    ```
+  </Tab>
+  <Tab>
+    ```bash
+    yarn add @tryabby/vue
+    ```
+  </Tab>
+  <Tab>
+    ```bash
+    pnpm i @tryabby/vue
+    ```
+  </Tab>
+</Tabs>
+
+## Usage
+
+### Create your config
+
+To use Abby you need to create your config first. You can do this by creating a file called `abby.config.ts` in your `root` folder. This file will be used to configure your project.
+
+```ts
+// abby.config.ts
+import { defineConfig } from "@tryabby/vue";
+
+export default defineConfig({
+  projectId: "<YOUR_PROJECT_ID>",
+  currentEnvironment: process.env.NODE_ENV,
+  environments: ["production", "development"],
+  tests: {
+    test: { variants: ["A", "B"] },
+    footer: { variants: ["dark", "orange", "green"] },
+    // ... your tests
+  },
+  flags: ["darkMode", "newFeature"],
+  remoteConfig: {
+    customButtonText: "String",
+  },
+});
+```
+
+### Create your Instance
+
+To use Abby in your code you will need to create the typed composables first. You can do this by using the `createAbby` function.
+Please copy the id of your project from the dashboard to get started.
+
+```ts
+// abby.ts
+import { createAbby } from "@tryabby/vue";
+import abbyConfig from "./abby.config";
+
+export const {
+  AbbyPlugin,
+  AbbyProvider,
+  useAbby,
+  useFeatureFlag,
+  useRemoteConfig,
+} = createAbby(abbyConfig);
+```
+
+### Install the plugin
+
+Install the `AbbyPlugin` once to make the composables available in your whole application.
+
+```ts
+// main.ts
+import { createApp } from "vue";
+import App from "./App.vue";
+import { AbbyPlugin } from "./abby";
+
+createApp(App).use(AbbyPlugin).mount("#app");
+```
+
+Alternatively you can wrap a part of your application in the `AbbyProvider` component:
+
+```vue
+<script setup lang="ts">
+import { AbbyProvider } from "./abby";
+</script>
+
+<template>
+  <AbbyProvider>
+    <RouterView />
+  </AbbyProvider>
+</template>
+```
+
+### Nuxt
+
+Install the plugin in a Nuxt plugin. The project data is only loaded in the browser, to render the same data on the server pass it in as `initialData`.
+
+```ts
+// plugins/abby.ts
+import { AbbyPlugin } from "~/abby";
+
+export default defineNuxtPlugin((nuxtApp) => {
+  nuxtApp.vueApp.use(AbbyPlugin);
+});
+```
+
+## useAbby
+
+The `useAbby` composable returns an object with the following values:
+
+- `variant` - A computed ref containing the variant which is currently active
+- `onAct` - A function that you can call to trigger any kind of interaction with the tested component (will be used to track conversions)
+
+```vue
+<script setup lang="ts">
+import { useAbby } from "./abby";
+
+const { variant, onAct } = useAbby("test");
+</script>
+
+<template>
+  <button v-if="variant === 'A'" @click="onAct">A</button>
+  <button v-else-if="variant === 'B'" @click="onAct">B</button>
+</template>
+```
+
+Optionally, you can provide a lookup object to map the active variant to a custom value.
+
+```vue
+<script setup lang="ts">
+import { useAbby } from "./abby";
+
+const { variant } = useAbby("test", {
+  A: "Hello",
+  B: "Goodbye",
+});
+</script>
+
+<template>
+  <p>{{ variant }} World!</p>
+</template>
+```
+
+<Callout>
+  The variant is an empty string until the component is mounted. This makes sure
+  that the server rendered HTML matches the HTML rendered during hydration.
+</Callout>
+
+## useFeatureFlag
+
+The `useFeatureFlag` composable returns a computed ref containing a boolean that indicates if the flag is active or not.
+
+```vue
+<script setup lang="ts">
+import { useFeatureFlag } from "./abby";
+
+const newFeature = useFeatureFlag("newFeature");
+</script>
+
+<template>
+  <div v-if="newFeature">my super secret feature</div>
+</template>
+```
+
+## useRemoteConfig
+
+The `useRemoteConfig` composable returns a computed ref containing the value as specified in your `abby.config.ts`.
+The type of the value will automatically be inferred from your config.
+
+```vue
+<script setup lang="ts">
+import { useRemoteConfig } from "./abby";
+
+const customButtonText = useRemoteConfig("customButtonText");
+</script>
+
+<template>
+  <button>{{ customButtonText }}</button>
+</template>
+```
