@@ -1,0 +1,101 @@
+# API Reference (Vue)
+
+## createAbby
+
+### Parameters
+
+The `createAbby` function takes an object as a parameter. The object can contain the following properties:
+
+| Name               | Type     | Required | Description                                                        | details               |
+| ------------------ | -------- | :------: | ------------------------------------------------------------------ | --------------------- |
+| projectId          | `string` |    ✅    | The ID of your project in Abby                                     | -                     |
+| apiUrl             | `string` |          | The URL of the Abby API. Defaults to the hosted version            | -                     |
+| currentEnvironment | `string` |    ✅    | The current environment of your application                        | [link](/environments) |
+| tests              | `object` |          | An object containing your defined A/B Tests                        | -                     |
+| flags              | `array`  |          | An array containing your defined Feature Flags                     | -                     |
+| remoteConfig       | `object` |          | An object containing the name of your remote config and their type | -                     |
+| settings           | `object` |          | An object with additional settings for Abby                        | -                     |
+
+The properties are identical to the ones of the [React integration](/reference/react).
+
+### Return Values
+
+#### AbbyPlugin
+
+A Vue plugin. Install it with `app.use(AbbyPlugin)` to make all composables available in your application. It accepts an optional `initialData` option containing the project data that was fetched on the server. If `initialData` is passed, no data is fetched in the browser.
+
+```ts
+app.use(AbbyPlugin, { initialData });
+```
+
+#### AbbyProvider
+
+A component that makes the composables available to all of its children. Use it instead of the plugin if you only want to provide Abby to a part of your application.
+
+| Prop        | Type               | Description                                                  |
+| ----------- | ------------------ | ------------------------------------------------------------ |
+| initialData | `AbbyDataResponse` | Optional. The project data fetched on the server (e.g. for SSR) |
+
+#### useAbby
+
+`useAbby` is a composable providing access to the value of an A/B Test.
+Recurring users will always get the same value for a test.
+New users will get a random value for a test depending on the defined weights.
+
+##### Parameters
+
+- `testName`: The name of the test, needs to be one of the defined tests. Can be a string, a ref or a getter.
+- `lookupObject`: An optional lookup object to automatically map the active variant to a custom value.
+
+##### Return Values
+
+- `variant`: A computed ref containing the variant of the test or the looked up value if you provided a `lookupObject`. It is an empty string until the component has been mounted.
+- `onAct`: A function to call when the user performs an action associated with the test _Type: `function`_
+
+#### useFeatureFlag
+
+`useFeatureFlag` is a composable providing access to the value of a Feature Flag.
+
+##### Parameters
+
+The name of the flag, needs to be one of the defined flags. Can be a string, a ref or a getter.
+
+##### Return Value
+
+A computed ref containing the value of the flag _Type: `ComputedRef<boolean>`_
+
+#### useFeatureFlags
+
+Returns a computed ref containing an array of all flags with their `name` and `value`.
+
+#### useRemoteConfig
+
+`useRemoteConfig` is a composable providing access to the value of a Remote Configuration variable.
+
+##### Parameters
+
+The name of the Remote Configuration variable. This needs to be one of the defined keys in your `abby.config.ts`. Can be a string, a ref or a getter.
+
+##### Return Value
+
+A computed ref containing the value of the variable. The type is inferred from your config.
+
+#### useRemoteConfigVariables
+
+Returns a computed ref containing an array of all Remote Configuration variables with their `name` and `value`.
+
+#### getFeatureFlagValue, getRemoteConfig, getABTestValue, getVariants
+
+Non-reactive helpers that can be used outside of components (e.g. in a router guard). They return the current value directly.
+
+#### getABResetFunction
+
+Returns a function that resets the stored variant of a test, so that a new one is picked on the next visit.
+
+#### updateUserProperties
+
+Updates the user properties that are used to evaluate [user segments](/user-segments).
+
+#### withDevtools
+
+Returns a component that mounts the [Abby devtools](/devtools). Render it somewhere in your application. In production it renders nothing unless `dangerouslyForceShow` is set.
