@@ -165,3 +165,54 @@ it("tracks a new selection once and ignores a repeat of the same snapshot", asyn
   ]);
   app.unmount();
 });
+
+it("uses the core fallback when the initial request returns no data", async () => {
+  const send = vi.spyOn(HttpService, "sendData").mockReturnValue(undefined);
+  vi.spyOn(HttpService, "getProjectData").mockResolvedValue(null);
+  const el = document.createElement("div");
+  const app = createApp(fixture().root);
+  app.mount(el);
+  expect(send).not.toHaveBeenCalled();
+  await vi.waitFor(() => expect(el.textContent).toMatch(/^Start \|/));
+  expect(
+    send.mock.calls.map(([event]) => [event.type, event.data.selectedVariant])
+  ).toEqual([[AbbyEventType.PING, "A"]]);
+  app.unmount();
+});
+
+it("maps and tracks an empty variant key", async () => {
+  const send = vi.spyOn(HttpService, "sendData").mockReturnValue(undefined);
+  const { AbbyProvider, useAbby } = createAbby({
+    projectId: "empty-key",
+    currentEnvironment: "test",
+    environments: ["test"],
+    tests: { cta: { variants: ["", "B"] } },
+    cookies: { disableByDefault: true },
+  });
+  const child = defineComponent({
+    setup() {
+      const { variant, onAct } = useAbby("cta", { "": "Control", B: "Other" });
+      return () => h("button", { onClick: onAct }, variant.value);
+    },
+  });
+  const snapshot = {
+    tests: [{ name: "cta", weights: [1, 0] }],
+    flags: [],
+    remoteConfig: [],
+  };
+  const app = createApp(() =>
+    h(AbbyProvider, { initialData: snapshot }, () => h(child))
+  );
+  const el = document.createElement("div");
+  app.mount(el);
+  await nextTick();
+  expect(el.textContent).toBe("Control");
+  el.querySelector("button")?.click();
+  expect(
+    send.mock.calls.map(([event]) => [event.type, event.data.selectedVariant])
+  ).toEqual([
+    [AbbyEventType.PING, ""],
+    [AbbyEventType.ACT, ""],
+  ]);
+  app.unmount();
+});

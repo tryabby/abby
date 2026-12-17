@@ -93,7 +93,11 @@ export function createAbby<
       try {
         if (!initialData) await client.loadProjectData();
       } finally {
-        if (active) ready.value = true;
+        if (active) {
+          // If core couldn't fetch the project, use its local defaults.
+          data.value ??= client.getProjectData();
+          ready.value = true;
+        }
       }
     });
     return { client, data, ready };
@@ -153,7 +157,7 @@ export function createAbby<
     );
     function track(type: AbbyEventType.PING | AbbyEventType.ACT) {
       const selectedVariant = selected.value;
-      if (!selectedVariant) return;
+      if (selectedVariant === undefined) return;
       HttpService.sendData({
         url: config.apiUrl,
         type,
@@ -164,7 +168,7 @@ export function createAbby<
     return {
       variant: computed(() => {
         const raw = selected.value;
-        return lookup && raw ? lookup[raw] : raw;
+        return lookup && raw !== undefined ? lookup[raw] : raw;
       }),
       onAct: () => track(AbbyEventType.ACT),
     };
