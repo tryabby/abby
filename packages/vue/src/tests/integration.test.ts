@@ -248,6 +248,16 @@ describe("Vue integration with actual core", () => {
     ).toBe(true);
   });
 
+  it("does not become ready when loading finishes after unmount", async () => {
+    vi.spyOn(Abby.prototype, "loadProjectData").mockResolvedValue(undefined);
+    const api = make();
+    const mounted = mount(api, () => api.useAbbyStatus(), null);
+    mounted.unmount();
+    cleanup.pop();
+    await nextTick();
+    expect(mounted.value.value).toBe(false);
+  });
+
   it("unsubscribes exactly once when its provider is unmounted", () => {
     const unsubscribe = vi.fn();
     const subscribe = vi

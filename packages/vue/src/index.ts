@@ -108,7 +108,10 @@ export function createAbby<
       const unsubscribe = client.subscribe(() => {
         revision.value += 1;
       });
-      onScopeDispose(unsubscribe);
+      onScopeDispose(() => {
+        mounted.value = false;
+        unsubscribe();
+      });
       provide(key, {
         client,
         revision,
