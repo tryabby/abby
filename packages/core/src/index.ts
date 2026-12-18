@@ -691,10 +691,23 @@ export class Abby<
           ""
         );
 
-        const remoteConfigValue = remoteConfigStringToType({
-          remoteConfigType: this._cfg.remoteConfig[remoteConfigName],
-          stringifiedValue: cookieValue,
-        });
+        if (
+          !Object.prototype.hasOwnProperty.call(
+            this._cfg.remoteConfig,
+            remoteConfigName
+          )
+        )
+          return;
+        let remoteConfigValue: RemoteConfigValue;
+        try {
+          remoteConfigValue = remoteConfigStringToType({
+            remoteConfigType: this._cfg.remoteConfig[remoteConfigName],
+            stringifiedValue: cookieValue,
+          });
+        } catch {
+          // A malformed override must not abort initialization or skip later cookies.
+          return;
+        }
         this.remoteConfigOverrides.set(remoteConfigName, remoteConfigValue);
       }
     });

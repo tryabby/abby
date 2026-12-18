@@ -4,6 +4,7 @@ import {
   HttpService,
   getABStorageKey,
   getFFStorageKey,
+  getRCStorageKey,
 } from "@tryabby/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -90,6 +91,29 @@ afterEach(() => {
 });
 
 describe("Vue integration with actual core", () => {
+  it.each([
+    ["options", "{"],
+    ["removed", "old"],
+  ])(
+    "ignores a bad %s override without losing later cookies",
+    async (key, value) => {
+      document.cookie = `${getRCStorageKey("vue-tests", key)}=${encodeURIComponent(value)};path=/`;
+      document.cookie = `${getRCStorageKey("vue-tests", "title")}=local;path=/`;
+      vi.spyOn(HttpService, "getProjectData").mockResolvedValue(data());
+      const api = make();
+      const mounted = mount(
+        api,
+        () => ({
+          ready: api.useAbbyStatus(),
+          title: api.useRemoteConfig("title"),
+        }),
+        null
+      );
+      await vi.waitFor(() => expect(mounted.value.ready.value).toBe(true));
+      expect(mounted.value.title.value).toBe("local");
+    }
+  );
+
   it("loads project data despite malformed unrelated cookies", async () => {
     document.cookie = "broken=%E0%A4%A;path=/";
     const fetchData = vi
