@@ -708,6 +708,11 @@ export class Abby<
           // A malformed override must not abort initialization or skip later cookies.
           return;
         }
+        if (
+          typeof remoteConfigValue === "number" &&
+          !Number.isFinite(remoteConfigValue)
+        )
+          return;
         this.remoteConfigOverrides.set(remoteConfigName, remoteConfigValue);
       }
     });

@@ -91,12 +91,15 @@ afterEach(() => {
 });
 
 describe("Vue integration with actual core", () => {
-  it.each([
-    ["options", "{"],
-    ["removed", "old"],
+  it.each<[string, string, number]>([
+    ["options", "{", 7],
+    ["removed", "old", 7],
+    ["limit", "invalid", 7],
+    ["limit", "9".repeat(400), 7],
+    ["limit", "0", 0],
   ])(
-    "ignores a bad %s override without losing later cookies",
-    async (key, value) => {
+    "applies only valid %s overrides without losing later cookies (#%#)",
+    async (key, value, expectedLimit) => {
       document.cookie = `${getRCStorageKey("vue-tests", key)}=${encodeURIComponent(value)};path=/`;
       document.cookie = `${getRCStorageKey("vue-tests", "title")}=local;path=/`;
       vi.spyOn(HttpService, "getProjectData").mockResolvedValue(data());
@@ -106,11 +109,13 @@ describe("Vue integration with actual core", () => {
         () => ({
           ready: api.useAbbyStatus(),
           title: api.useRemoteConfig("title"),
+          limit: api.useRemoteConfig("limit"),
         }),
         null
       );
       await vi.waitFor(() => expect(mounted.value.ready.value).toBe(true));
       expect(mounted.value.title.value).toBe("local");
+      expect(mounted.value.limit.value).toBe(expectedLimit);
     }
   );
 
