@@ -360,13 +360,17 @@ export class Abby<
    * @param data
    * @returns
    */
-  init(data: AbbyDataResponse) {
+  init(data: AbbyDataResponse, applyLocalOverrides = true) {
     this.log("init()", data);
 
     this.#data = this.responseToLocalData(data);
     this.notifyListeners();
 
-    if (typeof window !== "undefined" && typeof document !== "undefined") {
+    if (
+      applyLocalOverrides &&
+      typeof window !== "undefined" &&
+      typeof document !== "undefined"
+    ) {
       this.setLocalOverrides(document.cookie);
     }
 
@@ -687,10 +691,28 @@ export class Abby<
           ""
         );
 
-        const remoteConfigValue = remoteConfigStringToType({
-          remoteConfigType: this._cfg.remoteConfig[remoteConfigName],
-          stringifiedValue: cookieValue,
-        });
+        if (
+          !Object.prototype.hasOwnProperty.call(
+            this._cfg.remoteConfig,
+            remoteConfigName
+          )
+        )
+          return;
+        let remoteConfigValue: RemoteConfigValue;
+        try {
+          remoteConfigValue = remoteConfigStringToType({
+            remoteConfigType: this._cfg.remoteConfig[remoteConfigName],
+            stringifiedValue: cookieValue,
+          });
+        } catch {
+          // A malformed override must not abort initialization or skip later cookies.
+          return;
+        }
+        if (
+          typeof remoteConfigValue === "number" &&
+          !Number.isFinite(remoteConfigValue)
+        )
+          return;
         this.remoteConfigOverrides.set(remoteConfigName, remoteConfigValue);
       }
     });
