@@ -6,6 +6,7 @@ import {
   HttpService,
   type RemoteConfigValueString,
   type RemoteConfigValueStringToType,
+  type ValidatorType,
 } from "@tryabby/core";
 import {
   type ComputedRef,
@@ -23,7 +24,20 @@ export function createAbby<
   const Tests extends Record<string, ABConfig>,
   const Remote extends Record<string, RemoteConfigValueString>,
   const Env extends string[],
->(config: AbbyConfig<Flag, Tests, Env, Extract<keyof Remote, string>, Remote>) {
+  const User extends Record<string, ValidatorType> = Record<
+    string,
+    ValidatorType
+  >,
+>(
+  config: AbbyConfig<
+    Flag,
+    Tests,
+    Env,
+    Extract<keyof Remote, string>,
+    Remote,
+    User
+  >
+) {
   type Name = Extract<keyof Tests, string>;
   type Key = Extract<keyof Remote, string>;
   type Choice<T extends Name> = Tests[T]["variants"][number];
@@ -31,8 +45,25 @@ export function createAbby<
   // Core reads the assignment again when unrelated flags change. Keep it
   // stable for this app without writing cookies or sharing state across SSR requests.
   const assignments = new Map<string, string>();
-  const abby = new Abby<Flag, Name, Tests, Remote, Key, Env>(
-    { ...config, tests: config.tests && { ...config.tests } },
+  const abby = new Abby<Flag, Name, Tests, Remote, Key, Env, User>(
+    {
+      ...config,
+      tests: config.tests && { ...config.tests },
+      // A refresh replaces the initial data. Keep type defaults available
+      // even when a key disappears, after overrides and per-key fallbacks.
+      settings: {
+        ...config.settings,
+        remoteConfig: {
+          ...config.settings?.remoteConfig,
+          defaultValues: {
+            String: "",
+            Number: 0,
+            JSON: {},
+            ...config.settings?.remoteConfig?.defaultValues,
+          },
+        },
+      },
+    },
     {
       get: (key) => assignments.get(key) ?? null,
       set: (key, value) => assignments.set(key, value),

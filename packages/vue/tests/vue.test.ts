@@ -153,3 +153,76 @@ test("infer keys, remote value types and variant literals", () => {
   };
   expectTypeOf(invalid).toBeFunction();
 });
+
+test("preserve user schema keys and value types", () => {
+  const { abby } = createAbby({
+    projectId: "project",
+    currentEnvironment: "test",
+    environments: ["test"],
+    user: { name: { type: "string" } },
+  });
+  abby.updateUserProperties({ name: "Ada" });
+  const invalid = () => {
+    // @ts-expect-error name must be a string
+    abby.updateUserProperties({ name: 123 });
+    // @ts-expect-error unknown user property
+    abby.updateUserProperties({ unknown: "Ada" });
+  };
+  expectTypeOf(invalid).toBeFunction();
+});
+
+test("missing keys use type defaults and recover without blocking later listeners", () => {
+  const { abby, useRemoteConfig, useFeatureFlag } = createAbby({
+    projectId: "project",
+    currentEnvironment: "test",
+    environments: ["test"],
+    flags: ["beta"],
+    remoteConfig: { days: "Number", title: "String", data: "JSON" },
+  });
+  const empty = { tests: [], flags: [], remoteConfig: [] };
+  abby.init(empty);
+  const scope = effectScope();
+  scope.run(() => {
+    const days = useRemoteConfig("days");
+    const flag = useFeatureFlag("beta");
+    expect(days.value).toBe(0);
+    expect(useRemoteConfig("title").value).toBe("");
+    expect(useRemoteConfig("data").value).toEqual({});
+    const loaded = {
+      tests: [],
+      flags: [{ name: "beta", value: true }],
+      remoteConfig: [{ name: "days", value: 7 }],
+    };
+    abby.init(loaded);
+    expect(days.value).toBe(7);
+    expect(flag.value).toBe(true);
+    abby.init(empty);
+    expect(days.value).toBe(0);
+    expect(flag.value).toBe(false);
+    abby.init(loaded);
+    expect(days.value).toBe(7);
+  });
+  scope.stop();
+});
+
+test("key fallbacks take precedence over configured type defaults", () => {
+  const { abby, useRemoteConfig } = createAbby({
+    projectId: "project",
+    currentEnvironment: "test",
+    environments: ["test"],
+    remoteConfig: { days: "Number", count: "Number" },
+    settings: {
+      remoteConfig: {
+        defaultValues: { Number: 4 },
+        fallbackValues: { count: 0 },
+      },
+    },
+  });
+  abby.init({ tests: [], flags: [], remoteConfig: [] });
+  const scope = effectScope();
+  scope.run(() => {
+    expect(useRemoteConfig("days").value).toBe(4);
+    expect(useRemoteConfig("count").value).toBe(0);
+  });
+  scope.stop();
+});
