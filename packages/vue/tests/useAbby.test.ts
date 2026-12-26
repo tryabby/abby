@@ -4,7 +4,13 @@ import {
   AbbyEventType,
   HttpService,
 } from "@tryabby/core";
-import { defineComponent, h } from "vue";
+import {
+  createApp,
+  defineComponent,
+  h,
+  nextTick,
+  onMounted,
+} from "vue";
 import { TestStorageService } from "../src/StorageService";
 import { createAbby } from "../src";
 
@@ -144,7 +150,33 @@ describe("useAbby", () => {
     wrapper.unmount();
   });
 
-  it("sends a PING event on mount and an ACT event on onAct", () => {
+  it("forwards cookies.expiresInDays options to TestStorageService.set", () => {
+    const spy = vi.spyOn(TestStorageService, "set");
+
+    const { AbbyProvider, useAbby } = createAbby({
+      environments: [""],
+      currentEnvironment: "",
+      projectId: "123",
+      cookies: {
+        expiresInDays: 7,
+      },
+      tests: {
+        test: { variants: ["A", "B"] },
+      },
+    });
+
+    const { wrapper } = mountComposable(AbbyProvider, () => useAbby("test"));
+
+    expect(spy).toHaveBeenCalledWith(
+      "123",
+      "test",
+      expect.any(String),
+      expect.objectContaining({ expiresInDays: 7 })
+    );
+    wrapper.unmount();
+  });
+
+  it("sends a PING event after mount settles and an ACT event on onAct", async () => {
     const spy = vi.spyOn(HttpService, "sendData").mockResolvedValue(undefined);
     const { AbbyProvider, useAbby } = createAbby({
       environments: [""],
@@ -158,6 +190,8 @@ describe("useAbby", () => {
     const { result, wrapper } = mountComposable(AbbyProvider, () =>
       useAbby("test")
     );
+
+    await nextTick();
 
     expect(spy).toHaveBeenNthCalledWith(
       1,
@@ -182,6 +216,50 @@ describe("useAbby", () => {
           testName: "test",
           selectedVariant: result.variant.value,
         }),
+      })
+    );
+    wrapper.unmount();
+  });
+
+  it("batches synchronous variant switches and only sends PING for the settled variant", async () => {
+    process.env.NODE_ENV = "development";
+    vi.spyOn(TestStorageService, "get").mockReturnValue("A");
+    const spy = vi.spyOn(HttpService, "sendData").mockResolvedValue(undefined);
+
+    const { AbbyProvider, useAbby, __abby__ } = createAbby({
+      environments: [""],
+      currentEnvironment: "",
+      projectId: "123",
+      tests: {
+        test: { variants: ["A", "B", "C"] },
+      },
+    });
+
+    const { result, wrapper } = mountComposable(AbbyProvider, () =>
+      useAbby("test")
+    );
+
+    await nextTick();
+    expect(spy).toHaveBeenCalledTimes(1);
+    spy.mockClear();
+
+    // A -> B -> A within one synchronous tick should not emit an extra PING
+    __abby__.updateLocalVariant("test", "B");
+    __abby__.updateLocalVariant("test", "A");
+    await nextTick();
+    expect(result.variant.value).toBe("A");
+    expect(spy).not.toHaveBeenCalled();
+
+    // A -> B -> C within one synchronous tick should only emit PING for C
+    __abby__.updateLocalVariant("test", "B");
+    __abby__.updateLocalVariant("test", "C");
+    await nextTick();
+    expect(result.variant.value).toBe("C");
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(spy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: AbbyEventType.PING,
+        data: expect.objectContaining({ selectedVariant: "C" }),
       })
     );
     wrapper.unmount();
@@ -276,9 +354,85 @@ describe("AbbyPlugin", () => {
     });
     wrapper.unmount();
   });
+
+  it("cleans up subscription on app.unmount even when app.onUnmount is unavailable (Vue 3.3/3.4)", () => {
+    const { AbbyPlugin, useFeatureFlag, __abby__ } = createAbby({
+      environments: ["prod"],
+      currentEnvironment: "prod",
+      projectId: "123",
+      flags: ["flag1"],
+    });
+
+    let flagRef!: ReturnType<typeof useFeatureFlag>;
+    const container = document.createElement("div");
+    const app = createApp(
+      defineComponent({
+        setup() {
+          flagRef = useFeatureFlag("flag1");
+          return () => h("div", String(flagRef.value));
+        },
+      })
+    );
+
+    // Simulate Vue 3.3 / 3.4 where app.onUnmount does not exist
+    (app as any).onUnmount = undefined;
+
+    app.use(AbbyPlugin, {
+      initialData: {
+        tests: [],
+        flags: [{ name: "flag1", value: false }],
+        remoteConfig: [],
+      },
+    });
+    app.mount(container);
+
+    __abby__.updateFlag("flag1", true);
+    expect(flagRef.value).toBe(true);
+
+    app.unmount();
+
+    // After unmount, subscription must be detached so further updates do not mutate stale ref
+    __abby__.updateFlag("flag1", false);
+    expect(flagRef.value).toBe(true);
+  });
 });
 
 describe("useFeatureFlag & useFeatureFlags", () => {
+  it("observes synchronous child onMounted updates when initialData is supplied", () => {
+    const { AbbyProvider, useFeatureFlag, __abby__ } = createAbby({
+      environments: ["prod"],
+      currentEnvironment: "prod",
+      projectId: "123",
+      flags: ["flag1"],
+    });
+
+    let flagRef!: ReturnType<typeof useFeatureFlag>;
+    const Child = defineComponent({
+      setup() {
+        flagRef = useFeatureFlag("flag1");
+        onMounted(() => {
+          __abby__.updateFlag("flag1", true);
+        });
+        return () => h("div");
+      },
+    });
+
+    const wrapper = mount(AbbyProvider, {
+      props: {
+        initialData: {
+          tests: [],
+          flags: [{ name: "flag1", value: false }],
+          remoteConfig: [],
+        },
+      },
+      slots: {
+        default: () => h(Child),
+      },
+    });
+
+    expect(flagRef.value).toBe(true);
+    wrapper.unmount();
+  });
   it("fetches and reactively updates feature flags from the server", async () => {
     const { AbbyProvider, useFeatureFlag, useFeatureFlags } = createAbby({
       environments: [""],
@@ -425,6 +579,75 @@ describe("useRemoteConfig & useRemoteConfigVariables", () => {
 
     expect(result.value).toBe("overwrittenValue");
     wrapper.unmount();
+  });
+
+  it("preserves configured type defaults when remoteConfig keys are omitted without explicit defaultValues", async () => {
+    const {
+      AbbyProvider,
+      AbbyPlugin,
+      useRemoteConfig,
+      getRemoteConfig,
+      __abby__,
+    } = createAbby({
+      environments: ["a"],
+      projectId: "123",
+      remoteConfig: {
+        welcomeText: "String",
+        maxRetries: "Number",
+        extraMeta: "JSON",
+      },
+      currentEnvironment: "a",
+    });
+
+    const emptyInitialData: AbbyDataResponse = {
+      tests: [],
+      flags: [],
+      remoteConfig: [],
+    };
+
+    // 1. AbbyProvider initialization with omitted keys
+    const { result: providerRes, wrapper: providerWrapper } = mountComposable(
+      AbbyProvider,
+      () => ({
+        text: useRemoteConfig("welcomeText"),
+        retries: useRemoteConfig("maxRetries"),
+        meta: useRemoteConfig("extraMeta"),
+      }),
+      emptyInitialData
+    );
+
+    expect(providerRes.text.value).toBe("");
+    expect(providerRes.retries.value).toBe(0);
+    expect(providerRes.meta.value).toEqual({});
+
+    // 2. Direct getRemoteConfig helper after init omitted keys
+    expect(getRemoteConfig("welcomeText")).toBe("");
+    expect(getRemoteConfig("maxRetries")).toBe(0);
+    expect(getRemoteConfig("extraMeta")).toEqual({});
+
+    // 3. Fetched data omitting these keys (server returns remoteConfig1/countConfig/jsonConfig only)
+    await __abby__.loadProjectData();
+    expect(providerRes.text.value).toBe("");
+    expect(providerRes.retries.value).toBe(0);
+    expect(providerRes.meta.value).toEqual({});
+    expect(getRemoteConfig("welcomeText")).toBe("");
+    providerWrapper.unmount();
+
+    // 4. AbbyPlugin initialization with omitted keys
+    let pluginText!: ReturnType<typeof useRemoteConfig<"welcomeText", "String">>;
+    const Comp = defineComponent({
+      setup() {
+        pluginText = useRemoteConfig("welcomeText");
+        return () => h("div");
+      },
+    });
+    const pluginWrapper = mount(Comp, {
+      global: {
+        plugins: [[AbbyPlugin, { initialData: emptyInitialData }]],
+      },
+    });
+    expect(pluginText.value).toBe("");
+    pluginWrapper.unmount();
   });
 });
 

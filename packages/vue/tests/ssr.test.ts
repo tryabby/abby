@@ -33,7 +33,7 @@ describe("SSR", () => {
         const { variant } = useAbby("showFooter");
         return () =>
           h("div", [
-            (variant.value as string) === "" ? h("span", "SSR!") : null,
+            variant.value === "" ? h("span", "SSR!") : null,
             variant.value === "current" ? h("span", "Secret") : null,
             variant.value === "new" ? h("span", "Very Secret") : null,
           ]);
@@ -132,5 +132,91 @@ describe("SSR", () => {
 
     const html = await renderToString(app);
     expect(html).toContain("FooBar");
+  });
+
+  it("isolates concurrent SSR apps sharing one createAbby instance", async () => {
+    const { AbbyPlugin, useFeatureFlag } = createAbby({
+      environments: ["prod"],
+      currentEnvironment: "prod",
+      projectId: "123",
+      flags: ["promo"],
+    });
+
+    const makeApp = () =>
+      createSSRApp(
+        defineComponent({
+          setup() {
+            const promo = useFeatureFlag("promo");
+            return () => h("span", promo.value ? "PROMO_ON" : "PROMO_OFF");
+          },
+        })
+      );
+
+    const appA = makeApp();
+    const appB = makeApp();
+
+    // Install appA with promo=true, then install appB with promo=false BEFORE rendering appA
+    appA.use(AbbyPlugin, {
+      initialData: {
+        flags: [{ name: "promo", value: true }],
+        tests: [],
+        remoteConfig: [],
+      },
+    });
+    appB.use(AbbyPlugin, {
+      initialData: {
+        flags: [{ name: "promo", value: false }],
+        tests: [],
+        remoteConfig: [],
+      },
+    });
+
+    const [htmlA, htmlB] = await Promise.all([
+      renderToString(appA),
+      renderToString(appB),
+    ]);
+
+    expect(htmlA).toContain("PROMO_ON");
+    expect(htmlA).not.toContain("PROMO_OFF");
+    expect(htmlB).toContain("PROMO_OFF");
+    expect(htmlB).not.toContain("PROMO_ON");
+  });
+
+  it("preserves configured remoteConfig type defaults during SSR when keys are omitted", async () => {
+    const { AbbyProvider, useRemoteConfig } = createAbby({
+      environments: ["prod"],
+      currentEnvironment: "prod",
+      projectId: "123",
+      remoteConfig: {
+        welcomeText: "String",
+        limit: "Number",
+      },
+    });
+
+    const Child = defineComponent({
+      setup() {
+        const text = useRemoteConfig("welcomeText");
+        const limit = useRemoteConfig("limit");
+        return () => h("div", `${text.value}|${limit.value}`);
+      },
+    });
+
+    const app = createSSRApp({
+      render: () =>
+        h(
+          AbbyProvider,
+          {
+            initialData: {
+              flags: [],
+              tests: [],
+              remoteConfig: [],
+            },
+          },
+          { default: () => h(Child) }
+        ),
+    });
+
+    const html = await renderToString(app);
+    expect(html).toContain("|0");
   });
 });

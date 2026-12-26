@@ -42,8 +42,10 @@ describe("TypeScript type inference", () => {
     const { result: t1, wrapper: w1 } = mountWithProvider(AbbyProvider, () =>
       useAbby("test")
     );
-    expectTypeOf(t1.variant).toEqualTypeOf<ComputedRef<"ONLY_ONE_VARIANT">>();
-    assertType<"ONLY_ONE_VARIANT">(t1.variant.value);
+    expectTypeOf(t1.variant).toEqualTypeOf<
+      ComputedRef<"ONLY_ONE_VARIANT" | "">
+    >();
+    assertType<"ONLY_ONE_VARIANT" | "">(t1.variant.value);
     expectTypeOf(t1.onAct).toEqualTypeOf<() => void>();
     expect(t1.variant.value).toBeDefined();
     w1.unmount();
@@ -52,7 +54,7 @@ describe("TypeScript type inference", () => {
       useAbby("test2")
     );
     expectTypeOf(t2.variant).toEqualTypeOf<
-      ComputedRef<(typeof test2Variants)[number]>
+      ComputedRef<(typeof test2Variants)[number] | "">
     >();
     w2.unmount();
 
@@ -67,9 +69,12 @@ describe("TypeScript type inference", () => {
         })
     );
     expectTypeOf(mapped.variant).toEqualTypeOf<
-      ComputedRef<"Hello" | "Bonjour" | "Hola" | "Hallo">
+      ComputedRef<"Hello" | "Bonjour" | "Hola" | "Hallo" | undefined>
     >();
     w3.unmount();
+
+    const directUnmapped = getABTestValue("test");
+    expectTypeOf(directUnmapped).toEqualTypeOf<"ONLY_ONE_VARIANT">();
 
     const directMapped = getABTestValue("test2", {
       SimonsText: 1,

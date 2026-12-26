@@ -4,10 +4,14 @@ import {
   type AbbyConfig,
   type AbbyDataResponse,
   AbbyEventType,
+  DEFAULT_FEATURE_FLAG_VALUE,
   HttpService,
+  type RemoteConfigValue,
   type RemoteConfigValueString,
   type RemoteConfigValueStringToType,
+  type StorageServiceOptions,
   type ValidatorType,
+  getDefaultRemoteConfigValue,
 } from "@tryabby/core";
 import type { Infer } from "@tryabby/core/validation";
 import {
@@ -19,6 +23,7 @@ import {
   type ShallowRef,
   computed,
   defineComponent,
+  getCurrentInstance,
   inject,
   onMounted,
   onUnmounted,
@@ -33,11 +38,19 @@ import {
   TestStorageService,
 } from "./StorageService";
 
+const VUE_SSR_CONTEXT_KEY = Symbol.for("v-scx");
+
 export type ABTestReturnValue<Lookup, TestVariant> = Lookup extends undefined
   ? TestVariant
   : TestVariant extends keyof Lookup
     ? Lookup[TestVariant]
     : never;
+
+export type UseAbbyReturnValue<Lookup, TestVariant> = Lookup extends undefined
+  ? TestVariant | ""
+  : TestVariant extends keyof Lookup
+    ? Lookup[TestVariant] | undefined
+    : undefined;
 
 export type AbbyPluginOptions = {
   initialData?: AbbyDataResponse;
@@ -80,10 +93,10 @@ export function createAbby<
         if (typeof window === "undefined") return null;
         return TestStorageService.get(abbyConfig.projectId, key);
       },
-      set: (key: string, value: any) => {
+      set: (key: string, value: any, options?: StorageServiceOptions) => {
         if (typeof window === "undefined" || config.cookies?.disableByDefault)
           return;
-        TestStorageService.set(abbyConfig.projectId, key, value);
+        TestStorageService.set(abbyConfig.projectId, key, value, options);
       },
     },
     {
@@ -114,6 +127,164 @@ export function createAbby<
     `abby:${abbyConfig.projectId}`
   );
 
+  const isServerComponentContext = (): boolean => {
+    if (typeof window === "undefined") return true;
+    const instance = getCurrentInstance();
+    const provides = (
+      instance?.appContext as
+        | { provides?: Record<PropertyKey, unknown> }
+        | undefined
+    )?.provides;
+    return Boolean(provides && VUE_SSR_CONTEXT_KEY in provides);
+  };
+
+  const getConfiguredRemoteConfigDefault = <T extends RemoteConfigName>(
+    key: T
+  ): RemoteConfigValueStringToType<RemoteConfig[T]> => {
+    if (process.env.NODE_ENV === "development") {
+      const devOverride = (
+        config.settings?.remoteConfig?.devOverrides as
+          | Record<string, unknown>
+          | undefined
+      )?.[key];
+      if (devOverride != null) {
+        return devOverride as RemoteConfigValueStringToType<RemoteConfig[T]>;
+      }
+    }
+
+    const fallbackValues = config.settings?.remoteConfig?.fallbackValues as
+      | Record<string, unknown>
+      | undefined;
+    if (fallbackValues && key in fallbackValues && fallbackValues[key] !== undefined) {
+      return fallbackValues[key] as RemoteConfigValueStringToType<
+        RemoteConfig[T]
+      >;
+    }
+
+    const rcType = config.remoteConfig?.[key];
+    if (rcType) {
+      const defaultValue = config.settings?.remoteConfig?.defaultValues?.[rcType];
+      if (defaultValue !== undefined) {
+        return defaultValue as RemoteConfigValueStringToType<RemoteConfig[T]>;
+      }
+      return getDefaultRemoteConfigValue(rcType) as RemoteConfigValueStringToType<
+        RemoteConfig[T]
+      >;
+    }
+
+    return "" as RemoteConfigValueStringToType<RemoteConfig[T]>;
+  };
+
+  const getConfiguredFlagDefault = (key: FlagName): boolean => {
+    if (process.env.NODE_ENV === "development") {
+      const devOverride = config.settings?.flags?.devOverrides?.[key];
+      if (devOverride != null) {
+        return devOverride;
+      }
+    }
+
+    const fallbackValues = config.settings?.flags?.fallbackValues;
+    if (fallbackValues && key in fallbackValues && fallbackValues[key] !== undefined) {
+      return fallbackValues[key] as boolean;
+    }
+
+    return config.settings?.flags?.defaultValue ?? DEFAULT_FEATURE_FLAG_VALUE;
+  };
+
+  const safeGetRemoteConfig = <
+    T extends RemoteConfigName,
+    Config extends RemoteConfig[T],
+  >(
+    remoteConfigName: T
+  ): RemoteConfigValueStringToType<Config> => {
+    try {
+      return abby.getRemoteConfig(remoteConfigName) as RemoteConfigValueStringToType<Config>;
+    } catch {
+      return getConfiguredRemoteConfigDefault(
+        remoteConfigName
+      ) as RemoteConfigValueStringToType<Config>;
+    }
+  };
+
+  const normalizeProjectData = (raw: AbbyProjectData): AbbyProjectData => {
+    const flags = { ...raw.flags } as AbbyProjectData["flags"];
+    for (const flagName of config.flags ?? []) {
+      if (!(flagName in flags)) {
+        flags[flagName] = { value: abby.getFeatureFlag(flagName) };
+      }
+    }
+
+    const remoteConfig = {
+      ...raw.remoteConfig,
+    } as AbbyProjectData["remoteConfig"];
+    for (const key of Object.keys(
+      config.remoteConfig ?? {}
+    ) as Array<RemoteConfigName>) {
+      if (!(key in remoteConfig) || remoteConfig[key] === undefined) {
+        remoteConfig[key] = {
+          value: safeGetRemoteConfig(key) as RemoteConfigValue,
+        };
+      }
+    }
+
+    return {
+      tests: { ...raw.tests },
+      flags,
+      remoteConfig,
+    };
+  };
+
+  /**
+   * Build an isolated snapshot from `initialData` without mutating the shared
+   * `abby` instance. Used during SSR so concurrent requests never overwrite
+   * each other's provided state.
+   */
+  const buildIsolatedProjectData = (
+    initialData?: AbbyDataResponse
+  ): AbbyProjectData => {
+    if (!initialData) {
+      return normalizeProjectData(abby.getProjectData());
+    }
+
+    const tests = { ...(config.tests ?? {}) } as AbbyProjectData["tests"];
+    for (const item of initialData.tests ?? []) {
+      if (item.name in tests) {
+        tests[item.name as TestName] = {
+          ...tests[item.name as TestName],
+          weights: item.weights,
+        };
+      }
+    }
+
+    const flags = {} as AbbyProjectData["flags"];
+    for (const flagName of config.flags ?? []) {
+      flags[flagName] = { value: getConfiguredFlagDefault(flagName) };
+    }
+    for (const item of initialData.flags ?? []) {
+      flags[item.name as FlagName] = {
+        value: item.value,
+        ruleSet: item.ruleSet,
+      };
+    }
+
+    const remoteConfig = {} as AbbyProjectData["remoteConfig"];
+    for (const key of Object.keys(
+      config.remoteConfig ?? {}
+    ) as Array<RemoteConfigName>) {
+      remoteConfig[key] = {
+        value: getConfiguredRemoteConfigDefault(key) as RemoteConfigValue,
+      };
+    }
+    for (const item of initialData.remoteConfig ?? []) {
+      remoteConfig[item.name as RemoteConfigName] = {
+        value: item.value,
+        ruleSet: item.ruleSet,
+      };
+    }
+
+    return { tests, flags, remoteConfig };
+  };
+
   const useAbbyData = (): ShallowRef<AbbyProjectData> => {
     const data = inject(ABBY_INJECTION_KEY, null);
 
@@ -136,21 +307,30 @@ export function createAbby<
       },
     },
     setup(props, { slots }) {
-      const initial = props.initialData
-        ? abby.init(props.initialData)
-        : abby.getProjectData();
-      const data = shallowRef<AbbyProjectData>({ ...initial });
+      const isSSR = isServerComponentContext();
+      const initial = isSSR
+        ? buildIsolatedProjectData(props.initialData)
+        : normalizeProjectData(
+            props.initialData
+              ? abby.init(props.initialData)
+              : abby.getProjectData()
+          );
+      const data = shallowRef<AbbyProjectData>(initial);
       let unsubscribe: (() => void) | null = null;
 
-      onMounted(() => {
+      // Subscribe before synchronous child components mount on the client,
+      // while strictly skipping live subscriptions during SSR.
+      if (!isSSR) {
         unsubscribe = abby.subscribe((nextData) => {
-          data.value = { ...nextData };
+          data.value = normalizeProjectData(nextData);
         });
+      }
 
+      onMounted(() => {
         if (!props.initialData) {
           abby.loadProjectData().then((loaded) => {
             if (!loaded) return;
-            data.value = { ...loaded };
+            data.value = normalizeProjectData(loaded);
           });
         }
       });
@@ -168,30 +348,68 @@ export function createAbby<
 
   const AbbyPlugin: Plugin<[AbbyPluginOptions?]> = {
     install(app: App, options?: AbbyPluginOptions) {
-      const initial = options?.initialData
-        ? abby.init(options.initialData)
-        : abby.getProjectData();
-      const data = shallowRef<AbbyProjectData>({ ...initial });
-
-      const unsubscribe = abby.subscribe((nextData) => {
-        data.value = { ...nextData };
-      });
-
-      if (typeof window !== "undefined" && !options?.initialData) {
-        abby.loadProjectData().then((loaded) => {
-          if (!loaded) return;
-          data.value = { ...loaded };
-        });
-      }
+      // Keep install SSR-safe: provide an isolated snapshot without mutating
+      // or subscribing to the shared `abby` instance.
+      const data = shallowRef<AbbyProjectData>(
+        buildIsolatedProjectData(options?.initialData)
+      );
 
       app.provide(ABBY_INJECTION_KEY, data);
 
-      const appWithUnmount = app as App & {
-        onUnmount?: (cb: () => void) => void;
-      };
-      if (typeof appWithUnmount.onUnmount === "function") {
-        appWithUnmount.onUnmount(unsubscribe);
+      if (typeof window === "undefined") {
+        return;
       }
+
+      // Client apps always call `app.mount(...)`, whereas SSR apps pass `app`
+      // to `renderToString(app)` and never call `app.mount(...)`. Deferring the
+      // live subscription to `mount` keeps concurrent SSR apps isolated (even
+      // in jsdom tests) while still subscribing before any child mounts.
+      const originalMount = app.mount.bind(app);
+      let mounted = false;
+
+      app.mount = ((...mountArgs: Parameters<App["mount"]>) => {
+        app.mount = originalMount;
+
+        if (!mounted) {
+          mounted = true;
+          if (options?.initialData) {
+            data.value = normalizeProjectData(abby.init(options.initialData));
+          } else {
+            data.value = normalizeProjectData(abby.getProjectData());
+          }
+
+          let unsubscribe: (() => void) | null = abby.subscribe((nextData) => {
+            data.value = normalizeProjectData(nextData);
+          });
+
+          const cleanup = () => {
+            unsubscribe?.();
+            unsubscribe = null;
+          };
+
+          const appWithUnmount = app as App & {
+            onUnmount?: (cb: () => void) => void;
+          };
+          if (typeof appWithUnmount.onUnmount === "function") {
+            appWithUnmount.onUnmount(cleanup);
+          } else {
+            const originalUnmount = app.unmount.bind(app);
+            app.unmount = ((...unmountArgs: Parameters<App["unmount"]>) => {
+              cleanup();
+              return originalUnmount(...unmountArgs);
+            }) as App["unmount"];
+          }
+
+          if (!options?.initialData) {
+            abby.loadProjectData().then((loaded) => {
+              if (!loaded) return;
+              data.value = normalizeProjectData(loaded);
+            });
+          }
+        }
+
+        return originalMount(...mountArgs);
+      }) as App["mount"];
     },
   };
 
@@ -206,7 +424,7 @@ export function createAbby<
     name: K,
     lookupObject?: Lookup
   ): {
-    variant: ComputedRef<ABTestReturnValue<Lookup, TestVariant>>;
+    variant: ComputedRef<UseAbbyReturnValue<Lookup, TestVariant>>;
     onAct: () => void;
   } => {
     const data = useAbbyData();
@@ -230,7 +448,7 @@ export function createAbby<
           },
         });
       },
-      { flush: "sync" }
+      { flush: "post" }
     );
 
     watch(
@@ -268,13 +486,14 @@ export function createAbby<
       });
     };
 
-    const variant = computed<ABTestReturnValue<Lookup, TestVariant>>(() => {
+    const variant = computed<UseAbbyReturnValue<Lookup, TestVariant>>(() => {
       const current = selectedVariant.value;
-      return (
-        lookupObject
-          ? lookupObject[current as TestVariant]
-          : (current as any)
-      ) as ABTestReturnValue<Lookup, TestVariant>;
+      if (lookupObject) {
+        return (
+          current ? lookupObject[current as TestVariant] : undefined
+        ) as UseAbbyReturnValue<Lookup, TestVariant>;
+      }
+      return current as UseAbbyReturnValue<Lookup, TestVariant>;
     });
 
     return {
@@ -318,7 +537,7 @@ export function createAbby<
       return (
         entry !== undefined
           ? entry.value
-          : abby.getRemoteConfig(remoteConfigName)
+          : safeGetRemoteConfig(remoteConfigName)
       ) as RemoteConfigValueStringToType<Config>;
     });
   };
@@ -357,7 +576,7 @@ export function createAbby<
   >(
     remoteConfigName: T
   ): RemoteConfigValueStringToType<Config> => {
-    return abby.getRemoteConfig(remoteConfigName);
+    return safeGetRemoteConfig(remoteConfigName);
   };
 
   const getABTestValue = <
