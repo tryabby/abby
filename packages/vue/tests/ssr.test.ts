@@ -219,4 +219,176 @@ describe("SSR", () => {
     const html = await renderToString(app);
     expect(html).toContain("|0");
   });
+
+  it("builds SSR defaults without reading shared core state when initialData is omitted", async () => {
+    const { AbbyProvider, useFeatureFlag, updateUserProperties, __abby__ } =
+      createAbby({
+        environments: ["prod"],
+        currentEnvironment: "prod",
+        projectId: "123",
+        flags: ["proFlag"],
+        user: {
+          plan: { type: "string" },
+        },
+      });
+
+    // Pollute shared core instance with a loaded ruleSet and another request's user
+    __abby__.init({
+      tests: [],
+      remoteConfig: [],
+      flags: [
+        {
+          name: "proFlag",
+          value: false,
+          ruleSet: [
+            {
+              propertyName: "plan",
+              propertyType: "string",
+              operator: "eq",
+              value: "pro",
+              thenValue: true,
+            },
+          ],
+        },
+      ],
+    });
+    updateUserProperties({ plan: "pro" });
+
+    // Next SSR request without initialData must render configured default (false),
+    // not the shared core value (true) leaked from the previous request.
+    const Child = defineComponent({
+      setup() {
+        const proFlag = useFeatureFlag("proFlag");
+        return () => h("span", proFlag.value ? "LEAKED_PRO" : "ISOLATED_DEFAULT");
+      },
+    });
+
+    const app = createSSRApp({
+      render: () => h(AbbyProvider, null, { default: () => h(Child) }),
+    });
+
+    const html = await renderToString(app);
+    expect(html).toContain("ISOLATED_DEFAULT");
+    expect(html).not.toContain("LEAKED_PRO");
+  });
+
+  it("evaluates SSR ruleSet against per-request user and respects devOverrides", async () => {
+    process.env.NODE_ENV = "development";
+    const { AbbyPlugin, useFeatureFlag, useRemoteConfig } = createAbby({
+      environments: ["dev"],
+      currentEnvironment: "dev",
+      projectId: "123",
+      flags: ["tieredFlag", "overrideFlag"],
+      remoteConfig: {
+        greeting: "String",
+        banner: "String",
+      },
+      user: {
+        plan: { type: "string" },
+      },
+      settings: {
+        flags: {
+          devOverrides: {
+            overrideFlag: true,
+          },
+        },
+        remoteConfig: {
+          devOverrides: {
+            greeting: "hello",
+            banner: "DEV_BANNER",
+          },
+        },
+      },
+    });
+
+    const sharedInitialData = {
+      tests: [],
+      flags: [
+        {
+          name: "tieredFlag",
+          value: false,
+          ruleSet: [
+            {
+              propertyName: "plan",
+              propertyType: "string" as const,
+              operator: "eq" as const,
+              value: "pro",
+              thenValue: true,
+            },
+          ],
+        },
+        {
+          name: "overrideFlag",
+          value: false,
+        },
+      ],
+      remoteConfig: [
+        {
+          name: "greeting",
+          value: "hi-free",
+          ruleSet: [
+            {
+              propertyName: "plan",
+              propertyType: "string" as const,
+              operator: "eq" as const,
+              value: "pro",
+              thenValue: "hi-pro",
+            },
+          ],
+        },
+        {
+          name: "banner",
+          value: "PROD_BANNER",
+        },
+      ],
+    };
+
+    const makeApp = () =>
+      createSSRApp(
+        defineComponent({
+          setup() {
+            const tiered = useFeatureFlag("tieredFlag");
+            const override = useFeatureFlag("overrideFlag");
+            const greeting = useRemoteConfig("greeting");
+            const banner = useRemoteConfig("banner");
+            return () =>
+              h(
+                "div",
+                `${tiered.value}|${override.value}|${greeting.value}|${banner.value}`
+              );
+          },
+        })
+      );
+
+    // Clear NODE_ENV dev override for ruleSet evaluation first
+    process.env.NODE_ENV = "production";
+    const proApp = makeApp();
+    const freeApp = makeApp();
+
+    proApp.use(AbbyPlugin, {
+      initialData: sharedInitialData,
+      user: { plan: "pro" },
+    });
+    freeApp.use(AbbyPlugin, {
+      initialData: sharedInitialData,
+      user: { plan: "free" },
+    });
+
+    const [proHtml, freeHtml] = await Promise.all([
+      renderToString(proApp),
+      renderToString(freeApp),
+    ]);
+    expect(proHtml).toContain("true|false|hi-pro|PROD_BANNER");
+    expect(freeHtml).toContain("false|false|hi-free|PROD_BANNER");
+
+    // Verify devOverrides take precedence in development mode during SSR
+    process.env.NODE_ENV = "development";
+    const devApp = makeApp();
+    devApp.use(AbbyPlugin, {
+      initialData: sharedInitialData,
+      user: { plan: "free" },
+    });
+    const devHtml = await renderToString(devApp);
+    expect(devHtml).toContain("false|true|hello|DEV_BANNER");
+  });
 });

@@ -28,3 +28,9 @@ export const {
 ```
 
 Wrap your app with `<AbbyProvider>` or install via `app.use(AbbyPlugin)`, then call `useAbby`, `useFeatureFlag`, or `useRemoteConfig` inside `<script setup>`.
+
+## SSR & Nuxt
+
+- Pass per-request `initialData` (and optional `user` properties for rule evaluation) to `<AbbyProvider :initial-data="data" :user="user">` or `app.use(AbbyPlugin, { initialData: data, user })`.
+- When `initialData` is omitted during SSR, only isolated configured defaults are rendered (the shared core instance is never read or mutated on the server).
+- Direct helpers (`getFeatureFlagValue`, `getRemoteConfig`, `getABTestValue`) are **client-only** and read from the shared client instance; during SSR, always use the composables (`useFeatureFlag`, `useRemoteConfig`, `useAbby`) so each request reads its isolated snapshot.

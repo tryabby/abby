@@ -150,6 +150,54 @@ describe("useAbby", () => {
     wrapper.unmount();
   });
 
+  it("preserves empty-string variants in lookup results, PING, and onAct", async () => {
+    const spy = vi.spyOn(HttpService, "sendData").mockResolvedValue(undefined);
+    vi.spyOn(TestStorageService, "get").mockReturnValue("");
+
+    const { AbbyProvider, useAbby } = createAbby({
+      environments: [""],
+      currentEnvironment: "",
+      projectId: "123",
+      tests: {
+        banner: { variants: ["", "promo"] as const },
+      },
+    });
+
+    const { result, wrapper } = mountComposable(AbbyProvider, () =>
+      useAbby("banner", {
+        "": "empty-label",
+        promo: "promo-label",
+      })
+    );
+
+    expect(result.variant.value).toBe("empty-label");
+
+    await nextTick();
+    expect(spy).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({
+        type: AbbyEventType.PING,
+        data: expect.objectContaining({
+          testName: "banner",
+          selectedVariant: "",
+        }),
+      })
+    );
+
+    result.onAct();
+    expect(spy).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({
+        type: AbbyEventType.ACT,
+        data: expect.objectContaining({
+          testName: "banner",
+          selectedVariant: "",
+        }),
+      })
+    );
+    wrapper.unmount();
+  });
+
   it("forwards cookies.expiresInDays options to TestStorageService.set", () => {
     const spy = vi.spyOn(TestStorageService, "set");
 

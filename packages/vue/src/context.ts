@@ -4,7 +4,6 @@ import {
   type AbbyConfig,
   type AbbyDataResponse,
   AbbyEventType,
-  DEFAULT_FEATURE_FLAG_VALUE,
   HttpService,
   type RemoteConfigValue,
   type RemoteConfigValueString,
@@ -17,6 +16,7 @@ import type { Infer } from "@tryabby/core/validation";
 import {
   type App,
   type ComputedRef,
+  type DefineComponent,
   type InjectionKey,
   type Plugin,
   type PropType,
@@ -52,9 +52,18 @@ export type UseAbbyReturnValue<Lookup, TestVariant> = Lookup extends undefined
     ? Lookup[TestVariant] | undefined
     : undefined;
 
-export type AbbyPluginOptions = {
+export type AbbyPluginOptions<
+  User extends Record<string, ValidatorType> = Record<string, ValidatorType>,
+> = {
   initialData?: AbbyDataResponse;
+  user?: Partial<{
+    -readonly [K in keyof User]: Infer<User[K]>;
+  }>;
 };
+
+export type AbbyProviderProps<
+  User extends Record<string, ValidatorType> = Record<string, ValidatorType>,
+> = AbbyPluginOptions<User>;
 
 export function createAbby<
   const FlagName extends string,
@@ -77,6 +86,10 @@ export function createAbby<
   >
 ) {
   const config = abbyConfig;
+
+  type UserProperties = Partial<{
+    -readonly [K in keyof User]: Infer<User[K]>;
+  }>;
 
   const abby = new Abby<
     FlagName,
@@ -121,6 +134,7 @@ export function createAbby<
     }
   );
 
+  type AbbyInstance = typeof abby;
   type AbbyProjectData = ReturnType<typeof abby.getProjectData>;
 
   const ABBY_INJECTION_KEY: InjectionKey<ShallowRef<AbbyProjectData>> = Symbol(
@@ -155,7 +169,11 @@ export function createAbby<
     const fallbackValues = config.settings?.remoteConfig?.fallbackValues as
       | Record<string, unknown>
       | undefined;
-    if (fallbackValues && key in fallbackValues && fallbackValues[key] !== undefined) {
+    if (
+      fallbackValues &&
+      key in fallbackValues &&
+      fallbackValues[key] !== undefined
+    ) {
       return fallbackValues[key] as RemoteConfigValueStringToType<
         RemoteConfig[T]
       >;
@@ -175,30 +193,17 @@ export function createAbby<
     return "" as RemoteConfigValueStringToType<RemoteConfig[T]>;
   };
 
-  const getConfiguredFlagDefault = (key: FlagName): boolean => {
-    if (process.env.NODE_ENV === "development") {
-      const devOverride = config.settings?.flags?.devOverrides?.[key];
-      if (devOverride != null) {
-        return devOverride;
-      }
-    }
-
-    const fallbackValues = config.settings?.flags?.fallbackValues;
-    if (fallbackValues && key in fallbackValues && fallbackValues[key] !== undefined) {
-      return fallbackValues[key] as boolean;
-    }
-
-    return config.settings?.flags?.defaultValue ?? DEFAULT_FEATURE_FLAG_VALUE;
-  };
-
   const safeGetRemoteConfig = <
     T extends RemoteConfigName,
     Config extends RemoteConfig[T],
   >(
-    remoteConfigName: T
+    remoteConfigName: T,
+    targetAbby: AbbyInstance = abby
   ): RemoteConfigValueStringToType<Config> => {
     try {
-      return abby.getRemoteConfig(remoteConfigName) as RemoteConfigValueStringToType<Config>;
+      return targetAbby.getRemoteConfig(
+        remoteConfigName
+      ) as RemoteConfigValueStringToType<Config>;
     } catch {
       return getConfiguredRemoteConfigDefault(
         remoteConfigName
@@ -206,11 +211,14 @@ export function createAbby<
     }
   };
 
-  const normalizeProjectData = (raw: AbbyProjectData): AbbyProjectData => {
+  const normalizeProjectData = (
+    raw: AbbyProjectData,
+    targetAbby: AbbyInstance = abby
+  ): AbbyProjectData => {
     const flags = { ...raw.flags } as AbbyProjectData["flags"];
     for (const flagName of config.flags ?? []) {
       if (!(flagName in flags)) {
-        flags[flagName] = { value: abby.getFeatureFlag(flagName) };
+        flags[flagName] = { value: targetAbby.getFeatureFlag(flagName) };
       }
     }
 
@@ -222,7 +230,7 @@ export function createAbby<
     ) as Array<RemoteConfigName>) {
       if (!(key in remoteConfig) || remoteConfig[key] === undefined) {
         remoteConfig[key] = {
-          value: safeGetRemoteConfig(key) as RemoteConfigValue,
+          value: safeGetRemoteConfig(key, targetAbby) as RemoteConfigValue,
         };
       }
     }
@@ -235,54 +243,35 @@ export function createAbby<
   };
 
   /**
-   * Build an isolated snapshot from `initialData` without mutating the shared
-   * `abby` instance. Used during SSR so concurrent requests never overwrite
-   * each other's provided state.
+   * Build a request-isolated snapshot without reading or mutating the shared
+   * `abby` instance. Uses an ephemeral per-request `Abby` instance so SSR
+   * evaluates `devOverrides` and `ruleSet` identically to client core while
+   * keeping concurrent requests strictly isolated. When `initialData` is
+   * omitted, only configured defaults are rendered.
    */
   const buildIsolatedProjectData = (
-    initialData?: AbbyDataResponse
+    initialData?: AbbyDataResponse,
+    user?: UserProperties
   ): AbbyProjectData => {
-    if (!initialData) {
-      return normalizeProjectData(abby.getProjectData());
+    const isolatedAbby = new Abby<
+      FlagName,
+      TestName,
+      Tests,
+      RemoteConfig,
+      RemoteConfigName,
+      string[],
+      User
+    >(abbyConfig);
+
+    if (user && config.user) {
+      isolatedAbby.updateUserProperties(user);
     }
 
-    const tests = { ...(config.tests ?? {}) } as AbbyProjectData["tests"];
-    for (const item of initialData.tests ?? []) {
-      if (item.name in tests) {
-        tests[item.name as TestName] = {
-          ...tests[item.name as TestName],
-          weights: item.weights,
-        };
-      }
-    }
+    const raw = initialData
+      ? isolatedAbby.init(initialData)
+      : isolatedAbby.getProjectData();
 
-    const flags = {} as AbbyProjectData["flags"];
-    for (const flagName of config.flags ?? []) {
-      flags[flagName] = { value: getConfiguredFlagDefault(flagName) };
-    }
-    for (const item of initialData.flags ?? []) {
-      flags[item.name as FlagName] = {
-        value: item.value,
-        ruleSet: item.ruleSet,
-      };
-    }
-
-    const remoteConfig = {} as AbbyProjectData["remoteConfig"];
-    for (const key of Object.keys(
-      config.remoteConfig ?? {}
-    ) as Array<RemoteConfigName>) {
-      remoteConfig[key] = {
-        value: getConfiguredRemoteConfigDefault(key) as RemoteConfigValue,
-      };
-    }
-    for (const item of initialData.remoteConfig ?? []) {
-      remoteConfig[item.name as RemoteConfigName] = {
-        value: item.value,
-        ruleSet: item.ruleSet,
-      };
-    }
-
-    return { tests, flags, remoteConfig };
+    return normalizeProjectData(raw, isolatedAbby);
   };
 
   const useAbbyData = (): ShallowRef<AbbyProjectData> => {
@@ -305,11 +294,19 @@ export function createAbby<
         required: false,
         default: undefined,
       },
+      user: {
+        type: Object as PropType<UserProperties>,
+        required: false,
+        default: undefined,
+      },
     },
     setup(props, { slots }) {
       const isSSR = isServerComponentContext();
+      if (!isSSR && props.user && config.user) {
+        abby.updateUserProperties(props.user);
+      }
       const initial = isSSR
-        ? buildIsolatedProjectData(props.initialData)
+        ? buildIsolatedProjectData(props.initialData, props.user)
         : normalizeProjectData(
             props.initialData
               ? abby.init(props.initialData)
@@ -344,14 +341,14 @@ export function createAbby<
 
       return () => slots.default?.() ?? null;
     },
-  });
+  }) as unknown as DefineComponent<AbbyProviderProps<User>>;
 
-  const AbbyPlugin: Plugin<[AbbyPluginOptions?]> = {
-    install(app: App, options?: AbbyPluginOptions) {
-      // Keep install SSR-safe: provide an isolated snapshot without mutating
-      // or subscribing to the shared `abby` instance.
+  const AbbyPlugin: Plugin<[AbbyPluginOptions<User>?]> = {
+    install(app: App, options?: AbbyPluginOptions<User>) {
+      // Keep install SSR-safe: provide a request-isolated snapshot without
+      // reading, mutating, or subscribing to the shared `abby` instance.
       const data = shallowRef<AbbyProjectData>(
-        buildIsolatedProjectData(options?.initialData)
+        buildIsolatedProjectData(options?.initialData, options?.user)
       );
 
       app.provide(ABBY_INJECTION_KEY, data);
@@ -372,6 +369,9 @@ export function createAbby<
 
         if (!mounted) {
           mounted = true;
+          if (options?.user && config.user) {
+            abby.updateUserProperties(options.user);
+          }
           if (options?.initialData) {
             data.value = normalizeProjectData(abby.init(options.initialData));
           } else {
@@ -429,14 +429,15 @@ export function createAbby<
   } => {
     const data = useAbbyData();
 
-    // Always start with an empty string during SSR to avoid hydration mismatches
-    const selectedVariant = ref<string>("");
+    // Use `null` as the internal unselected sentinel so an empty string ("")
+    // remains distinguishable as a valid configured variant after mount.
+    const selectedVariant = ref<string | null>(null);
     let isMounted = false;
 
     watch(
       selectedVariant,
       (currentVariant) => {
-        if (!isMounted || !name || !currentVariant) return;
+        if (!isMounted || !name || currentVariant === null) return;
 
         HttpService.sendData({
           url: config.apiUrl,
@@ -467,13 +468,14 @@ export function createAbby<
       const current =
         data.value.tests[name as unknown as TestName]?.selectedVariant ??
         abby.getProjectData().tests[name as unknown as TestName]
-          ?.selectedVariant ??
-        "";
-      selectedVariant.value = current;
+          ?.selectedVariant;
+      if (current !== undefined) {
+        selectedVariant.value = current;
+      }
     });
 
     const onAct = () => {
-      if (!selectedVariant.value) return;
+      if (selectedVariant.value === null) return;
 
       HttpService.sendData({
         url: config.apiUrl,
@@ -488,10 +490,17 @@ export function createAbby<
 
     const variant = computed<UseAbbyReturnValue<Lookup, TestVariant>>(() => {
       const current = selectedVariant.value;
+      if (current === null) {
+        return (lookupObject ? undefined : "") as UseAbbyReturnValue<
+          Lookup,
+          TestVariant
+        >;
+      }
       if (lookupObject) {
-        return (
-          current ? lookupObject[current as TestVariant] : undefined
-        ) as UseAbbyReturnValue<Lookup, TestVariant>;
+        return lookupObject[current as TestVariant] as UseAbbyReturnValue<
+          Lookup,
+          TestVariant
+        >;
       }
       return current as UseAbbyReturnValue<Lookup, TestVariant>;
     });
@@ -566,10 +575,20 @@ export function createAbby<
     );
   };
 
+  /**
+   * Client-only direct helper reading from the shared Abby instance.
+   * During SSR, use `useFeatureFlag` inside `AbbyProvider` or `AbbyPlugin`
+   * so each request reads its isolated `initialData` snapshot.
+   */
   const getFeatureFlagValue = (name: FlagName): boolean => {
     return abby.getFeatureFlag(name);
   };
 
+  /**
+   * Client-only direct helper reading from the shared Abby instance.
+   * During SSR, use `useRemoteConfig` inside `AbbyProvider` or `AbbyPlugin`
+   * so each request reads its isolated `initialData` snapshot.
+   */
   const getRemoteConfig = <
     T extends RemoteConfigName,
     Config extends RemoteConfig[T],
@@ -579,6 +598,11 @@ export function createAbby<
     return safeGetRemoteConfig(remoteConfigName);
   };
 
+  /**
+   * Client-only direct helper reading from the shared Abby instance.
+   * During SSR, use `useAbby` inside `AbbyProvider` or `AbbyPlugin` to avoid
+   * hydration mismatches.
+   */
   const getABTestValue = <
     K extends keyof Tests,
     TestVariant extends Tests[K]["variants"][number],
@@ -608,11 +632,7 @@ export function createAbby<
     return abby.getVariants(name);
   };
 
-  const updateUserProperties = (
-    user: Partial<{
-      -readonly [K in keyof User]: Infer<User[K]>;
-    }>
-  ) => {
+  const updateUserProperties = (user: UserProperties) => {
     abby.updateUserProperties(user);
   };
 
