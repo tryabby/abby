@@ -1,18 +1,12 @@
-import { mount } from "@vue/test-utils";
 import {
   type AbbyDataResponse,
   AbbyEventType,
   HttpService,
 } from "@tryabby/core";
-import {
-  createApp,
-  defineComponent,
-  h,
-  nextTick,
-  onMounted,
-} from "vue";
-import { TestStorageService } from "../src/StorageService";
+import { mount } from "@vue/test-utils";
+import { createApp, defineComponent, h, nextTick, onMounted, ref } from "vue";
 import { createAbby } from "../src";
+import { TestStorageService } from "../src/StorageService";
 
 const OLD_ENV = process.env;
 
@@ -198,6 +192,13 @@ describe("useAbby", () => {
     wrapper.unmount();
   });
 
+  it("persists and reads back empty-string variants via TestStorageService without coercing to null", () => {
+    TestStorageService.set("proj-empty", "banner", "");
+    expect(TestStorageService.get("proj-empty", "banner")).toBe("");
+    TestStorageService.remove("proj-empty", "banner");
+    expect(TestStorageService.get("proj-empty", "banner")).toBeNull();
+  });
+
   it("forwards cookies.expiresInDays options to TestStorageService.set", () => {
     const spy = vi.spyOn(TestStorageService, "set");
 
@@ -376,7 +377,9 @@ describe("AbbyPlugin", () => {
       }
     );
 
-    let abbyResult!: ReturnType<typeof useAbby<"test", "A" | "B", never, undefined>>;
+    let abbyResult!: ReturnType<
+      typeof useAbby<"test", "A" | "B", never, undefined>
+    >;
     let flag1!: ReturnType<typeof useFeatureFlag>;
     let rc1!: ReturnType<typeof useRemoteConfig<"remoteConfig1", "String">>;
 
@@ -443,9 +446,273 @@ describe("AbbyPlugin", () => {
     __abby__.updateFlag("flag1", false);
     expect(flagRef.value).toBe(true);
   });
+
+  it("does not mutate shared config.tests or live core when installing an unmounted plugin", () => {
+    vi.spyOn(HttpService, "sendData").mockResolvedValue(undefined);
+    const sharedTests = {
+      hero: { variants: ["A", "B"] as const },
+    };
+
+    const { AbbyProvider, AbbyPlugin, useAbby, getABTestValue } = createAbby({
+      environments: ["prod"],
+      currentEnvironment: "prod",
+      projectId: "123",
+      cookies: { disableByDefault: true },
+      tests: sharedTests,
+    });
+
+    const { result, wrapper } = mountComposable(
+      AbbyProvider,
+      () => useAbby("hero"),
+      {
+        tests: [{ name: "hero", weights: [1, 0] }],
+        flags: [],
+        remoteConfig: [],
+      }
+    );
+
+    expect(result.variant.value).toBe("A");
+    expect(getABTestValue("hero")).toBe("A");
+
+    // Install a second unmounted app with inverted weights [0, 1]
+    const unmountedApp = createApp(defineComponent({ render: () => h("div") }));
+    unmountedApp.use(AbbyPlugin, {
+      initialData: {
+        tests: [{ name: "hero", weights: [0, 1] }],
+        flags: [],
+        remoteConfig: [],
+      },
+    });
+
+    // Live core selection and original caller config must stay untouched
+    expect(getABTestValue("hero")).toBe("A");
+    expect(result.variant.value).toBe("A");
+    expect(
+      (sharedTests.hero as Record<string, unknown>).weights
+    ).toBeUndefined();
+    expect(
+      (sharedTests.hero as Record<string, unknown>).selectedVariant
+    ).toBeUndefined();
+    wrapper.unmount();
+  });
+});
+
+describe("AbbyProvider reactive user prop", () => {
+  it("reactively updates ruleSet-evaluated flags and remoteConfig when props.user changes on the client", async () => {
+    const { AbbyProvider, useFeatureFlag, useRemoteConfig } = createAbby({
+      environments: ["prod"],
+      currentEnvironment: "prod",
+      projectId: "123",
+      flags: ["proFlag"],
+      remoteConfig: {
+        greeting: "String",
+      },
+      user: {
+        plan: { type: "string" },
+      },
+    });
+
+    const userProp = ref<{ plan: string }>({ plan: "free" });
+    let proFlag!: ReturnType<typeof useFeatureFlag>;
+    let greeting!: ReturnType<typeof useRemoteConfig<"greeting", "String">>;
+
+    const Child = defineComponent({
+      setup() {
+        proFlag = useFeatureFlag("proFlag");
+        greeting = useRemoteConfig("greeting");
+        return () => h("div", `${proFlag.value}|${greeting.value}`);
+      },
+    });
+
+    const initialData: AbbyDataResponse = {
+      tests: [],
+      flags: [
+        {
+          name: "proFlag",
+          value: false,
+          ruleSet: [
+            {
+              propertyName: "plan",
+              propertyType: "string",
+              operator: "eq",
+              value: "pro",
+              thenValue: true,
+            },
+          ],
+        },
+      ],
+      remoteConfig: [
+        {
+          name: "greeting",
+          value: "hi-free",
+          ruleSet: [
+            {
+              propertyName: "plan",
+              propertyType: "string",
+              operator: "eq",
+              value: "pro",
+              thenValue: "hi-pro",
+            },
+          ],
+        },
+      ],
+    };
+
+    const Parent = defineComponent({
+      setup() {
+        return () =>
+          h(
+            AbbyProvider,
+            { initialData, user: userProp.value },
+            { default: () => h(Child) }
+          );
+      },
+    });
+
+    const wrapper = mount(Parent);
+    expect(proFlag.value).toBe(false);
+    expect(greeting.value).toBe("hi-free");
+
+    // Dynamically update :user prop after mount
+    userProp.value = { plan: "pro" };
+    await nextTick();
+    expect(proFlag.value).toBe(true);
+    expect(greeting.value).toBe("hi-pro");
+    wrapper.unmount();
+  });
 });
 
 describe("useFeatureFlag & useFeatureFlags", () => {
+  it("applies fallbackValues, explicit defaultValue, devOverrides, and respects explicit false from initialData", () => {
+    // (a) No initialData + fallbackValues: true -> returns true
+    const fbInstance = createAbby({
+      environments: ["prod"],
+      currentEnvironment: "prod",
+      projectId: "123",
+      flags: ["myFlag"],
+      settings: {
+        flags: {
+          fallbackValues: { myFlag: true },
+        },
+      },
+    });
+    const { result: fbRes, wrapper: fbWrap } = mountComposable(
+      fbInstance.AbbyProvider,
+      () => fbInstance.useFeatureFlag("myFlag")
+    );
+    expect(fbRes.value).toBe(true);
+    expect(fbInstance.getFeatureFlagValue("myFlag")).toBe(true);
+    fbWrap.unmount();
+
+    // (b) No initialData + no fallbackValues + useFeatureFlag("myFlag", true) -> returns true
+    const defaultArgInstance = createAbby({
+      environments: ["prod"],
+      currentEnvironment: "prod",
+      projectId: "123",
+      flags: ["myFlag"],
+    });
+    const { result: argRes, wrapper: argWrap } = mountComposable(
+      defaultArgInstance.AbbyProvider,
+      () => defaultArgInstance.useFeatureFlag("myFlag", true)
+    );
+    expect(argRes.value).toBe(true);
+    argWrap.unmount();
+
+    // (c) No initialData + devOverrides in development takes precedence over fallbackValues
+    process.env.NODE_ENV = "development";
+    const devInstance = createAbby({
+      environments: ["dev"],
+      currentEnvironment: "dev",
+      projectId: "123",
+      flags: ["myFlag"],
+      settings: {
+        flags: {
+          fallbackValues: { myFlag: true },
+          devOverrides: { myFlag: false },
+        },
+      },
+    });
+    const { result: devRes, wrapper: devWrap } = mountComposable(
+      devInstance.AbbyProvider,
+      () => devInstance.useFeatureFlag("myFlag", true)
+    );
+    expect(devRes.value).toBe(false);
+    devWrap.unmount();
+
+    // (d) Supplied initialData with explicit value: false overrides fallbackValues: true and defaultValue: true
+    process.env.NODE_ENV = "production";
+    const suppliedInstance = createAbby({
+      environments: ["prod"],
+      currentEnvironment: "prod",
+      projectId: "123",
+      flags: ["myFlag"],
+      settings: {
+        flags: {
+          fallbackValues: { myFlag: true },
+        },
+      },
+    });
+    const { result: supRes, wrapper: supWrap } = mountComposable(
+      suppliedInstance.AbbyProvider,
+      () => suppliedInstance.useFeatureFlag("myFlag", true),
+      {
+        tests: [],
+        flags: [{ name: "myFlag", value: false }],
+        remoteConfig: [],
+      }
+    );
+    expect(supRes.value).toBe(false);
+    supWrap.unmount();
+  });
+
+  it("respects __abby__.updateFlag(name, false) even with fallbackValues: true when omitted or pre-load", () => {
+    // Case A: omitted key from initialData + fallbackValues: true
+    const omittedInst = createAbby({
+      environments: ["prod"],
+      currentEnvironment: "prod",
+      projectId: "123",
+      flags: ["myFlag"],
+      settings: {
+        flags: {
+          fallbackValues: { myFlag: true },
+        },
+      },
+    });
+    const { result: omittedRes, wrapper: omittedWrap } = mountComposable(
+      omittedInst.AbbyProvider,
+      () => omittedInst.useFeatureFlag("myFlag"),
+      { tests: [], flags: [], remoteConfig: [] }
+    );
+    expect(omittedRes.value).toBe(true);
+
+    omittedInst.__abby__.updateFlag("myFlag", false);
+    expect(omittedRes.value).toBe(false);
+    expect(omittedInst.getFeatureFlagValue("myFlag")).toBe(false);
+    omittedWrap.unmount();
+
+    // Case B: no initialData (pre-load) + fallbackValues: true
+    const preLoadInst = createAbby({
+      environments: ["prod"],
+      currentEnvironment: "prod",
+      projectId: "123",
+      flags: ["myFlag"],
+      settings: {
+        flags: {
+          fallbackValues: { myFlag: true },
+        },
+      },
+    });
+    const { result: preRes, wrapper: preWrap } = mountComposable(
+      preLoadInst.AbbyProvider,
+      () => preLoadInst.useFeatureFlag("myFlag")
+    );
+    expect(preRes.value).toBe(true);
+
+    preLoadInst.__abby__.updateFlag("myFlag", false);
+    expect(preRes.value).toBe(false);
+    expect(preLoadInst.getFeatureFlagValue("myFlag")).toBe(false);
+    preWrap.unmount();
+  });
   it("observes synchronous child onMounted updates when initialData is supplied", () => {
     const { AbbyProvider, useFeatureFlag, __abby__ } = createAbby({
       environments: ["prod"],
@@ -682,7 +949,9 @@ describe("useRemoteConfig & useRemoteConfigVariables", () => {
     providerWrapper.unmount();
 
     // 4. AbbyPlugin initialization with omitted keys
-    let pluginText!: ReturnType<typeof useRemoteConfig<"welcomeText", "String">>;
+    let pluginText!: ReturnType<
+      typeof useRemoteConfig<"welcomeText", "String">
+    >;
     const Comp = defineComponent({
       setup() {
         pluginText = useRemoteConfig("welcomeText");

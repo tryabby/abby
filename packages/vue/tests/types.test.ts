@@ -1,7 +1,7 @@
 import { mount } from "@vue/test-utils";
+import { assertType, describe, expect, expectTypeOf, it } from "vitest";
 import type { ComputedRef } from "vue";
 import { defineComponent, h } from "vue";
-import { assertType, describe, expect, expectTypeOf, it } from "vitest";
 import { createAbby } from "../src";
 
 function mountWithProvider<T>(AbbyProvider: any, fn: () => T) {

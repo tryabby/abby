@@ -259,7 +259,8 @@ describe("SSR", () => {
     const Child = defineComponent({
       setup() {
         const proFlag = useFeatureFlag("proFlag");
-        return () => h("span", proFlag.value ? "LEAKED_PRO" : "ISOLATED_DEFAULT");
+        return () =>
+          h("span", proFlag.value ? "LEAKED_PRO" : "ISOLATED_DEFAULT");
       },
     });
 
@@ -390,5 +391,98 @@ describe("SSR", () => {
     });
     const devHtml = await renderToString(devApp);
     expect(devHtml).toContain("false|true|hello|DEV_BANNER");
+  });
+
+  it("applies flag fallbackValues and explicit defaultValue during SSR when initialData is omitted", async () => {
+    const { AbbyProvider, useFeatureFlag } = createAbby({
+      environments: ["prod"],
+      currentEnvironment: "prod",
+      projectId: "123",
+      flags: ["fbFlag", "argFlag", "suppliedFalseFlag"],
+      settings: {
+        flags: {
+          fallbackValues: {
+            fbFlag: true,
+            suppliedFalseFlag: true,
+          },
+        },
+      },
+    });
+
+    const Child = defineComponent({
+      setup() {
+        const fb = useFeatureFlag("fbFlag");
+        const arg = useFeatureFlag("argFlag", true);
+        const supplied = useFeatureFlag("suppliedFalseFlag", true);
+        return () => h("div", `${fb.value}|${arg.value}|${supplied.value}`);
+      },
+    });
+
+    // Without initialData: fbFlag=true (fallback), argFlag=true (call-site default), suppliedFalseFlag=true (fallback)
+    const appNoData = createSSRApp({
+      render: () => h(AbbyProvider, null, { default: () => h(Child) }),
+    });
+    const htmlNoData = await renderToString(appNoData);
+    expect(htmlNoData).toContain("true|true|true");
+
+    // With initialData explicitly setting suppliedFalseFlag=false: false overrides fallbackValues: true
+    const appWithData = createSSRApp({
+      render: () =>
+        h(
+          AbbyProvider,
+          {
+            initialData: {
+              tests: [],
+              flags: [{ name: "suppliedFalseFlag", value: false }],
+              remoteConfig: [],
+            },
+          },
+          { default: () => h(Child) }
+        ),
+    });
+    const htmlWithData = await renderToString(appWithData);
+    expect(htmlWithData).toContain("true|true|false");
+  });
+
+  it("does not mutate caller config.tests during SSR snapshot construction", async () => {
+    const testsConfig = {
+      hero: { variants: ["A", "B"] as const },
+    };
+    const { AbbyProvider, useAbby } = createAbby({
+      environments: ["prod"],
+      currentEnvironment: "prod",
+      projectId: "123",
+      tests: testsConfig,
+    });
+
+    const Child = defineComponent({
+      setup() {
+        const { variant } = useAbby("hero");
+        return () => h("span", variant.value);
+      },
+    });
+
+    const app = createSSRApp({
+      render: () =>
+        h(
+          AbbyProvider,
+          {
+            initialData: {
+              tests: [{ name: "hero", weights: [0.2, 0.8] }],
+              flags: [],
+              remoteConfig: [],
+            },
+          },
+          { default: () => h(Child) }
+        ),
+    });
+
+    await renderToString(app);
+    expect(
+      (testsConfig.hero as Record<string, unknown>).weights
+    ).toBeUndefined();
+    expect(
+      (testsConfig.hero as Record<string, unknown>).selectedVariant
+    ).toBeUndefined();
   });
 });

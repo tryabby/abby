@@ -11,10 +11,12 @@ const DEFAULT_COOKIE_AGE = 365;
 
 class ABStorageService implements IStorageService {
   get(projectId: string, testName: string): string | null {
-    const retrievedValue = Cookie.get(getABStorageKey(projectId, testName));
-    if (!retrievedValue) return null;
-
-    return retrievedValue;
+    try {
+      const retrievedValue = Cookie.get(getABStorageKey(projectId, testName));
+      return retrievedValue ?? null;
+    } catch {
+      return null;
+    }
   }
 
   set(
@@ -23,49 +25,79 @@ class ABStorageService implements IStorageService {
     value: string,
     options?: StorageServiceOptions
   ): void {
-    Cookie.set(getABStorageKey(projectId, testName), value, {
-      expires: options?.expiresInDays ?? DEFAULT_COOKIE_AGE,
-    });
+    try {
+      Cookie.set(getABStorageKey(projectId, testName), value, {
+        expires: options?.expiresInDays ?? DEFAULT_COOKIE_AGE,
+      });
+    } catch {
+      // Ignore storage errors in restricted browser environments
+    }
   }
 
   remove(projectId: string, testName: string): void {
-    Cookie.remove(getABStorageKey(projectId, testName));
+    try {
+      Cookie.remove(getABStorageKey(projectId, testName));
+    } catch {
+      // Ignore storage errors in restricted browser environments
+    }
   }
 }
 
 class FFStorageService implements IStorageService {
   get(projectId: string, flagName: string): string | null {
-    const retrievedValue = Cookie.get(getFFStorageKey(projectId, flagName));
-    if (!retrievedValue) return null;
-
-    return retrievedValue;
+    try {
+      const retrievedValue = Cookie.get(getFFStorageKey(projectId, flagName));
+      return retrievedValue ?? null;
+    } catch {
+      return null;
+    }
   }
 
   set(projectId: string, flagName: string, value: string): void {
-    Cookie.set(getFFStorageKey(projectId, flagName), value, {
-      expires: DEFAULT_COOKIE_AGE,
-    });
+    try {
+      Cookie.set(getFFStorageKey(projectId, flagName), value, {
+        expires: DEFAULT_COOKIE_AGE,
+      });
+    } catch {
+      // Ignore storage errors in restricted browser environments
+    }
   }
 
   remove(projectId: string, flagName: string): void {
-    Cookie.remove(getFFStorageKey(projectId, flagName));
+    try {
+      Cookie.remove(getFFStorageKey(projectId, flagName));
+    } catch {
+      // Ignore storage errors in restricted browser environments
+    }
   }
 }
 
 class RCStorageService implements IStorageService {
   get(projectId: string, key: string): string | null {
-    const retrievedValue = Cookie.get(getRCStorageKey(projectId, key));
-    return retrievedValue ?? null;
+    try {
+      const retrievedValue = Cookie.get(getRCStorageKey(projectId, key));
+      return retrievedValue ?? null;
+    } catch {
+      return null;
+    }
   }
 
   set(projectId: string, key: string, value: string): void {
-    Cookie.set(getRCStorageKey(projectId, key), value, {
-      expires: DEFAULT_COOKIE_AGE,
-    });
+    try {
+      Cookie.set(getRCStorageKey(projectId, key), value, {
+        expires: DEFAULT_COOKIE_AGE,
+      });
+    } catch {
+      // Ignore storage errors in restricted browser environments
+    }
   }
 
   remove(projectId: string, key: string): void {
-    Cookie.remove(getRCStorageKey(projectId, key));
+    try {
+      Cookie.remove(getRCStorageKey(projectId, key));
+    } catch {
+      // Ignore storage errors in restricted browser environments
+    }
   }
 }
 
