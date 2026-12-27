@@ -6,7 +6,7 @@ import {
   getABStorageKey,
 } from "@tryabby/core";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { type App, createApp, h, nextTick, ref } from "vue";
+import { type App, Suspense, createApp, h, nextTick, ref } from "vue";
 import { createAbby } from "../src";
 
 const data: AbbyDataResponse = {
@@ -99,6 +99,30 @@ it("keeps the remaining consumer live without duplicating an impression", async 
     event(AbbyEventType.PING, "B"),
     event(AbbyEventType.ACT, "B"),
   ]);
+});
+
+it("renders and tracks a setup override of the initial assignment", async () => {
+  const fetch = vi.fn();
+  const plugin = makePlugin(fetch);
+  app = createApp({
+    setup() {
+      const { variant, onAct } = plugin.useAbby("banner");
+      plugin.useAbbyClient().updateLocalVariant("banner", "B");
+      return () => h("button", { onClick: onAct }, variant.value);
+    },
+  });
+  app.use(plugin, { initialData: data });
+  app.mount(target);
+  await nextTick();
+  expect(target.textContent).toBe("B");
+  target.querySelector("button")?.click();
+  expect(
+    events.mock.calls.map(([event]) => [event.type, event.data.selectedVariant])
+  ).toEqual([
+    [AbbyEventType.PING, "B"],
+    [AbbyEventType.ACT, "B"],
+  ]);
+  expect(fetch).not.toHaveBeenCalled();
 });
 
 it("retains falsy lookup values and clears the last exposure on a remount", async () => {
@@ -211,6 +235,34 @@ it("unsubscribes when the app unmounts during a request", async () => {
   await new Promise((resolve) => setTimeout(resolve, 0));
   expect(stop).toHaveBeenCalledOnce();
   expect(events).not.toHaveBeenCalled();
+  expect(document.cookie).toBe("");
+});
+
+it("ignores late cookie writes when unmounted during async setup", async () => {
+  let finish!: (result: Response) => void;
+  const response = new Promise<Response>((resolve) => {
+    finish = resolve;
+  });
+  const fetch = vi.fn(() => response);
+  const plugin = makePlugin(fetch);
+  let request!: Promise<unknown>;
+  const Child = {
+    async setup() {
+      request = plugin.useAbbyClient().loadProjectData();
+      await request;
+      return () => null;
+    },
+  };
+  app = createApp({
+    render: () => h(Suspense, null, { default: () => h(Child) }),
+  });
+  app.use(plugin);
+  app.mount(target);
+  expect(fetch).toHaveBeenCalledOnce();
+  app.unmount();
+  app = undefined;
+  finish(new Response(JSON.stringify(data)));
+  await request;
   expect(document.cookie).toBe("");
 });
 

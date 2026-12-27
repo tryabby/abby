@@ -95,18 +95,21 @@ export function createAbby<
       client,
       data: initialData ? client.init(initialData) : undefined,
     });
-    let started = false;
+    let stop: (() => void) | undefined;
+    // Async setup may start a request before any consumer mounts.
+    app.onUnmount(() => {
+      disposed = true;
+      stop?.();
+    });
     function start() {
-      if (started) return;
-      started = true;
-      const stop = client.subscribe((data) => {
+      if (disposed || stop) return;
+      stop = client.subscribe((data) => {
         state.value = { client, data };
       });
-      app.onUnmount(() => {
-        disposed = true;
-        stop();
-      });
-      if (!initialData) {
+      if (initialData) {
+        // Setup may have changed the assignment before we subscribed.
+        state.value = { client, data: client.getProjectData() };
+      } else {
         void client.loadProjectData().then((data) => {
           if (!disposed && !data && !state.value.data) {
             state.value = { client, data: client.getProjectData() };
