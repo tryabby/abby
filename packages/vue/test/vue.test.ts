@@ -114,9 +114,11 @@ it("only tracks a cached page when it is active", async () => {
   const show = ref(true);
   let client!: ReturnType<typeof plugin.useAbbyClient>;
   let act!: () => void;
+  let readVariant!: () => "A" | "B" | undefined;
   const setup = vi.fn(() => {
     const { variant, onAct } = plugin.useAbby("banner");
     act = onAct;
+    readVariant = () => variant.value;
     return () => h("button", { onClick: onAct }, variant.value);
   });
   const Page = { setup };
@@ -134,8 +136,10 @@ it("only tracks a cached page when it is active", async () => {
   act();
   show.value = false;
   await nextTick();
+  expect(readVariant()).toBe("A");
   client.updateLocalVariant("banner", "B");
   await nextTick();
+  expect(readVariant()).toBe("B");
   act();
   expect(target.textContent).toBe("");
   expect(events).toHaveBeenCalledTimes(2);

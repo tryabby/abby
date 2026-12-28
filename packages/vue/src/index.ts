@@ -167,9 +167,11 @@ export function createAbby<
       ? Variant<K>
       : NonNullable<Lookup>[Variant<K>];
     const { state, exposures } = useContext();
+    // KeepAlive pauses tracking, but cached readers still need the assignment.
+    const mounted = ref(false);
     const active = ref(false);
     const selected = computed(() => {
-      if (!active.value) return;
+      if (!mounted.value) return;
       const value = state.value.data?.tests[name]?.selectedVariant;
       if (
         value !== undefined &&
@@ -201,6 +203,7 @@ export function createAbby<
 
     let registered = false;
     function activate() {
+      mounted.value = true;
       active.value = true;
     }
     function deactivate() {
@@ -214,15 +217,18 @@ export function createAbby<
     onMounted(activate);
     onActivated(activate);
     onDeactivated(deactivate);
-    onScopeDispose(deactivate);
+    onScopeDispose(() => {
+      mounted.value = false;
+      deactivate();
+    });
 
     // ACT must describe what was rendered, even if core just selected
     // another variant and Vue has not yet updated the DOM.
     watch(
-      selected,
-      (value) => {
+      [selected, active],
+      ([value, isActive]) => {
         // The hidden page must not clear a visible peer's last impression.
-        if (!active.value) return;
+        if (!isActive) return;
         visible = value;
         // Register after outgoing pages deactivate. Otherwise swapping two
         // cached consumers can depend on their order in the component tree.
