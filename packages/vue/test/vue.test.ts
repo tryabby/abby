@@ -159,6 +159,55 @@ it("only tracks a cached page when it is active", async () => {
   ]);
 });
 
+it("defers tracking a child mounted inside a hidden cached page", async () => {
+  const plugin = makePlugin();
+  const show = ref(true);
+  let client!: ReturnType<typeof plugin.useAbbyClient>;
+  let child!: ReturnType<typeof plugin.useAbby<"banner">>;
+  const Child = {
+    setup() {
+      child = plugin.useAbby("banner");
+      return () => h("button", child.variant.value);
+    },
+  };
+  const Page = {
+    setup() {
+      const { variant } = plugin.useAbby("banner");
+      return () => (variant.value === "B" ? h(Child) : h("p", variant.value));
+    },
+  };
+  app = createApp({
+    setup() {
+      client = plugin.useAbbyClient();
+      return () =>
+        h(KeepAlive, null, { default: () => (show.value ? h(Page) : null) });
+    },
+  });
+  app.use(plugin, { initialData: data });
+  app.mount(target);
+  await nextTick();
+  expect(target.textContent).toBe("A");
+  show.value = false;
+  await nextTick();
+  client.updateLocalVariant("banner", "B");
+  await nextTick();
+  expect(child.variant.value).toBe("B");
+  child.onAct();
+  expect(events).toHaveBeenCalledOnce();
+
+  show.value = true;
+  await nextTick();
+  expect(target.querySelector("button")?.textContent).toBe("B");
+  child.onAct();
+  expect(
+    events.mock.calls.map(([event]) => [event.type, event.data.selectedVariant])
+  ).toEqual([
+    [AbbyEventType.PING, "A"],
+    [AbbyEventType.PING, "B"],
+    [AbbyEventType.ACT, "B"],
+  ]);
+});
+
 it("keeps a shared exposure until the last active consumer leaves", async () => {
   const plugin = makePlugin();
   const show = ref(true);

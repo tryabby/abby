@@ -16,6 +16,7 @@ import {
   type App,
   type InjectionKey,
   computed,
+  getCurrentInstance,
   inject,
   onActivated,
   onDeactivated,
@@ -202,10 +203,6 @@ export function createAbby<
     }
 
     let registered = false;
-    function activate() {
-      mounted.value = true;
-      active.value = true;
-    }
     function deactivate() {
       active.value = false;
       visible = undefined;
@@ -214,8 +211,18 @@ export function createAbby<
       const entry = exposures.get(name);
       if (entry && --entry.count === 0) exposures.delete(name);
     }
-    onMounted(activate);
-    onActivated(activate);
+    onMounted(() => {
+      mounted.value = true;
+      // A cached tree can mount new descendants after deactivation. Vue
+      // checks ancestors for activation hooks, but not for mount hooks.
+      for (let vm = getCurrentInstance(); vm; vm = vm.parent) {
+        if (vm.isDeactivated) return;
+      }
+      active.value = true;
+    });
+    onActivated(() => {
+      active.value = true;
+    });
     onDeactivated(deactivate);
     onScopeDispose(() => {
       mounted.value = false;
