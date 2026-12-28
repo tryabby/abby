@@ -50,11 +50,12 @@ const price = useRemoteConfig("price");
 ```
 
 - Omit the lookup to get the configured variant name. The variant is undefined before mount and while waiting for project data. Flags and remote settings use core defaults until data arrives. Use `.value` in script. Templates unwrap computed refs.
-- One app shares a request, subscription and experiment exposure across mounted consumers. A change in an unrelated flag does not send another impression. When the last consumer unmounts, showing that experiment again starts a new exposure. Call `onAct` from a user action. It refers to the last rendered assignment.
+- One app shares a request, subscription and experiment exposure across active consumers. A change in an unrelated flag does not send another impression. Call `onAct` from a user action. It refers to the last rendered assignment.
+- Pages cached by Vue's `<KeepAlive>` or Nuxt's `<NuxtPage keepalive />` stop tracking on deactivation. Returning to the page starts a new exposure if no other consumer kept the experiment visible.
 - `useAbbyClient()` exposes the per-app core instance for user properties and local updates. The core cookie settings apply to experiment persistence. Configure consent before mounting.
 - To skip fetching, pass an Abby data response with `app.use(abby, { initialData })`. For server rendering, pass the same data on both sides. No project request or tracking event runs on the server. Render a placeholder for a pending variant.
 
-For Nuxt with Vue 3.5+, install the plugin on the request's Vue app. This example uses the same factory as above.
+For Nuxt with Vue 3.5+, install the plugin on the request's Vue app. In Nuxt 4's default layout, put `abby.ts` under `app/` and this plugin under `app/plugins/`.
 
 ```ts
 // plugins/abby.ts

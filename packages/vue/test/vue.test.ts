@@ -6,7 +6,15 @@ import {
   getABStorageKey,
 } from "@tryabby/core";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { type App, Suspense, createApp, h, nextTick, ref } from "vue";
+import {
+  type App,
+  KeepAlive,
+  Suspense,
+  createApp,
+  h,
+  nextTick,
+  ref,
+} from "vue";
 import { createAbby } from "../src";
 
 const data: AbbyDataResponse = {
@@ -99,6 +107,96 @@ it("keeps the remaining consumer live without duplicating an impression", async 
     event(AbbyEventType.PING, "B"),
     event(AbbyEventType.ACT, "B"),
   ]);
+});
+
+it("only tracks a cached page when it is active", async () => {
+  const plugin = makePlugin();
+  const show = ref(true);
+  let client!: ReturnType<typeof plugin.useAbbyClient>;
+  let act!: () => void;
+  const setup = vi.fn(() => {
+    const { variant, onAct } = plugin.useAbby("banner");
+    act = onAct;
+    return () => h("button", { onClick: onAct }, variant.value);
+  });
+  const Page = { setup };
+  app = createApp({
+    setup() {
+      client = plugin.useAbbyClient();
+      return () =>
+        h(KeepAlive, null, { default: () => (show.value ? h(Page) : null) });
+    },
+  });
+  app.use(plugin, { initialData: data });
+  app.mount(target);
+  await nextTick();
+  expect(target.textContent).toBe("A");
+  act();
+  show.value = false;
+  await nextTick();
+  client.updateLocalVariant("banner", "B");
+  await nextTick();
+  act();
+  expect(target.textContent).toBe("");
+  expect(events).toHaveBeenCalledTimes(2);
+
+  show.value = true;
+  await nextTick();
+  expect(setup).toHaveBeenCalledOnce();
+  expect(target.textContent).toBe("B");
+  act();
+  expect(
+    events.mock.calls.map(([event]) => [event.type, event.data.selectedVariant])
+  ).toEqual([
+    [AbbyEventType.PING, "A"],
+    [AbbyEventType.ACT, "A"],
+    [AbbyEventType.PING, "B"],
+    [AbbyEventType.ACT, "B"],
+  ]);
+});
+
+it("keeps a shared exposure until the last active consumer leaves", async () => {
+  const plugin = makePlugin();
+  const show = ref(true);
+  const peer = ref(true);
+  const Page = {
+    setup() {
+      const { variant } = plugin.useAbby("banner");
+      return () => h("b", variant.value);
+    },
+  };
+  app = createApp({
+    render: () =>
+      h("main", [
+        h(KeepAlive, null, { default: () => (show.value ? h(Page) : null) }),
+        h(KeepAlive, null, { default: () => (peer.value ? h(Page) : null) }),
+      ]),
+  });
+  app.use(plugin, { initialData: data });
+  app.mount(target);
+  await nextTick();
+  show.value = false;
+  await nextTick();
+  show.value = true;
+  await nextTick();
+  expect(target.textContent).toBe("AA");
+  expect(events).toHaveBeenCalledOnce();
+  show.value = false;
+  peer.value = false;
+  await nextTick();
+  show.value = true;
+  await nextTick();
+  expect(target.textContent).toBe("A");
+  expect(events).toHaveBeenCalledTimes(2);
+
+  // Replace every visible consumer in a single render, in either order.
+  for (const first of [false, true]) {
+    show.value = first;
+    peer.value = !first;
+    await nextTick();
+    expect(target.textContent).toBe("A");
+  }
+  expect(events).toHaveBeenCalledTimes(4);
 });
 
 it("renders and tracks a setup override of the initial assignment", async () => {

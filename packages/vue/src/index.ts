@@ -17,6 +17,8 @@ import {
   type InjectionKey,
   computed,
   inject,
+  onActivated,
+  onDeactivated,
   onMounted,
   onScopeDispose,
   ref,
@@ -165,9 +167,9 @@ export function createAbby<
       ? Variant<K>
       : NonNullable<Lookup>[Variant<K>];
     const { state, exposures } = useContext();
-    const mounted = ref(false);
+    const active = ref(false);
     const selected = computed(() => {
-      if (!mounted.value) return;
+      if (!active.value) return;
       const value = state.value.data?.tests[name]?.selectedVariant;
       if (
         value !== undefined &&
@@ -197,31 +199,46 @@ export function createAbby<
       });
     }
 
-    onMounted(() => {
-      const entry = exposures.get(name) ?? { count: 0 };
-      entry.count++;
-      exposures.set(name, entry);
-      mounted.value = true;
-    });
+    let registered = false;
+    function activate() {
+      active.value = true;
+    }
+    function deactivate() {
+      active.value = false;
+      visible = undefined;
+      if (!registered) return;
+      registered = false;
+      const entry = exposures.get(name);
+      if (entry && --entry.count === 0) exposures.delete(name);
+    }
+    onMounted(activate);
+    onActivated(activate);
+    onDeactivated(deactivate);
+    onScopeDispose(deactivate);
+
     // ACT must describe what was rendered, even if core just selected
     // another variant and Vue has not yet updated the DOM.
     watch(
       selected,
       (value) => {
+        // The hidden page must not clear a visible peer's last impression.
+        if (!active.value) return;
         visible = value;
-        const entry = exposures.get(name);
-        if (entry && entry.last !== value) {
+        // Register after outgoing pages deactivate. Otherwise swapping two
+        // cached consumers can depend on their order in the component tree.
+        const entry = exposures.get(name) ?? { count: 0 };
+        if (!registered) {
+          registered = true;
+          entry.count++;
+          exposures.set(name, entry);
+        }
+        if (entry.last !== value) {
           entry.last = value;
           send(AbbyEventType.PING);
         }
       },
       { flush: "post" }
     );
-    onScopeDispose(() => {
-      visible = undefined;
-      const entry = exposures.get(name);
-      if (mounted.value && entry && --entry.count === 0) exposures.delete(name);
-    });
     return { variant, onAct: () => send(AbbyEventType.ACT) };
   }
 
