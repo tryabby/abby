@@ -1,80 +1,95 @@
+import {
+  type IStorageService,
+  type StorageServiceOptions,
+  getABStorageKey,
+  getFFStorageKey,
+  getRCStorageKey,
+} from "@tryabby/core";
 import Cookies from "js-cookie";
 
-export interface StorageService {
-  get(projectId: string, key: string): string | undefined;
-  set(projectId: string, key: string, value: string): void;
-  remove(projectId: string, key: string): void;
-}
+const DEFAULT_COOKIE_AGE = 365;
 
 const isBrowser = () => typeof window !== "undefined";
 
-const cookieKey = (projectId: string, key: string) => `abby_${projectId}_${key}`;
-
-export class TestStorageService implements StorageService {
-  get(projectId: string, key: string): string | undefined {
-    if (!isBrowser()) return undefined;
-    return Cookies.get(cookieKey(projectId, key));
-  }
-
-  set(projectId: string, key: string, value: string): void {
-    if (!isBrowser()) return;
-    Cookies.set(cookieKey(projectId, key), value, { expires: 365 });
-  }
-
-  remove(projectId: string, key: string): void {
-    if (!isBrowser()) return;
-    Cookies.remove(cookieKey(projectId, key));
-  }
-}
-
-export class FlagStorageService implements StorageService {
-  get(projectId: string, key: string): string | undefined {
-    if (!isBrowser()) return undefined;
-    return Cookies.get(cookieKey(projectId, key));
-  }
-
-  set(projectId: string, key: string, value: string): void {
-    if (!isBrowser()) return;
-    Cookies.set(cookieKey(projectId, key), value, { expires: 365 });
-  }
-
-  remove(projectId: string, key: string): void {
-    if (!isBrowser()) return;
-    Cookies.remove(cookieKey(projectId, key));
-  }
-}
-
-export class RemoteConfigStorageService implements StorageService {
-  get(projectId: string, key: string): string | undefined {
-    if (!isBrowser()) return undefined;
-    return Cookies.get(cookieKey(projectId, key));
-  }
-
-  set(projectId: string, key: string, value: string): void {
-    if (!isBrowser()) return;
-    Cookies.set(cookieKey(projectId, key), value, { expires: 365 });
-  }
-
-  remove(projectId: string, key: string): void {
-    if (!isBrowser()) return;
-    Cookies.remove(cookieKey(projectId, key));
-  }
-}
-
 /**
- * Wraps a storage service so that writes are skipped when
- * `cookies.disableByDefault` is set on the Abby config.
+ * Cookie storage for A/B test variants.
+ *
+ * Implements core's `IStorageService` contract
+ * (`get(projectId, key)` / `set(projectId, key, value, options?)`), the same
+ * shape `@tryabby/react` uses. Cookie names come from core's key helpers so
+ * local overrides written by other Abby packages (devtools,
+ * `setLocalOverrides`) are read here and vice versa.
  */
-export function withDisableByDefault(
-  storage: StorageService,
-  disable: boolean
-): StorageService {
-  if (!disable) return storage;
-  return {
-    get: (projectId, key) => storage.get(projectId, key),
-    set: () => {
-      /* disabled by config */
-    },
-    remove: (projectId, key) => storage.remove(projectId, key),
-  };
+export class TestStorageService implements IStorageService {
+  get(projectId: string, testName: string): string | null {
+    if (!isBrowser()) return null;
+    return Cookies.get(getABStorageKey(projectId, testName)) ?? null;
+  }
+
+  set(
+    projectId: string,
+    testName: string,
+    value: string,
+    options?: StorageServiceOptions
+  ): void {
+    if (!isBrowser()) return;
+    Cookies.set(getABStorageKey(projectId, testName), value, {
+      expires: options?.expiresInDays ?? DEFAULT_COOKIE_AGE,
+    });
+  }
+
+  remove(projectId: string, testName: string): void {
+    if (!isBrowser()) return;
+    Cookies.remove(getABStorageKey(projectId, testName));
+  }
+}
+
+/** Cookie storage for feature-flag overrides. See {@link TestStorageService}. */
+export class FlagStorageService implements IStorageService {
+  get(projectId: string, flagName: string): string | null {
+    if (!isBrowser()) return null;
+    return Cookies.get(getFFStorageKey(projectId, flagName)) ?? null;
+  }
+
+  set(
+    projectId: string,
+    flagName: string,
+    value: string,
+    options?: StorageServiceOptions
+  ): void {
+    if (!isBrowser()) return;
+    Cookies.set(getFFStorageKey(projectId, flagName), value, {
+      expires: options?.expiresInDays ?? DEFAULT_COOKIE_AGE,
+    });
+  }
+
+  remove(projectId: string, flagName: string): void {
+    if (!isBrowser()) return;
+    Cookies.remove(getFFStorageKey(projectId, flagName));
+  }
+}
+
+/** Cookie storage for remote-config overrides. See {@link TestStorageService}. */
+export class RemoteConfigStorageService implements IStorageService {
+  get(projectId: string, key: string): string | null {
+    if (!isBrowser()) return null;
+    return Cookies.get(getRCStorageKey(projectId, key)) ?? null;
+  }
+
+  set(
+    projectId: string,
+    key: string,
+    value: string,
+    options?: StorageServiceOptions
+  ): void {
+    if (!isBrowser()) return;
+    Cookies.set(getRCStorageKey(projectId, key), value, {
+      expires: options?.expiresInDays ?? DEFAULT_COOKIE_AGE,
+    });
+  }
+
+  remove(projectId: string, key: string): void {
+    if (!isBrowser()) return;
+    Cookies.remove(getRCStorageKey(projectId, key));
+  }
 }

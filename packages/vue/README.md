@@ -17,15 +17,22 @@ import { createAbby } from "@tryabby/vue";
 export const abby = createAbby({
   abbyConfig: {
     projectId: "YOUR_PROJECT_ID",
-    apiUrl: "https://api.tryabby.com",
+    currentEnvironment: "production",
+    environments: ["development", "production"],
     tests: {
       hero: { variants: ["control", "variant"] },
     },
     flags: ["newFeature"],
-    remoteConfig: { title: "string" },
+    remoteConfig: { title: "String" },
   },
 });
 ```
+
+`currentEnvironment` and `environments` are required. Remote config types
+are `"String"`, `"Number"` or `"JSON"`. `apiUrl` is optional and defaults to
+Abby's API; if you set it, it must end with a trailing slash
+(e.g. `"https://www.tryabby.com/"`), because core appends `api/v2/...`
+directly to it.
 
 ```ts
 // main.ts
@@ -35,6 +42,10 @@ import { abby } from "./abby";
 
 createApp(App).use(abby).mount("#app");
 ```
+
+Installing the plugin loads the project data and subscribes to core
+updates, so the composables below stay current (including after
+`abby.updateUserProperties(...)`). No provider component is needed.
 
 ```vue
 <script setup lang="ts">
@@ -55,6 +66,21 @@ const title = abby.useRemoteConfig("title");
 (empty string until project data is loaded, so SSR output is stable) and `onAct`
 reports an `ACT` event. `useFeatureFlag` and `useRemoteConfig` return
 `ComputedRef`s that update automatically when project data changes.
+
+For SSR, pass the data your server fetched as `initialData` (the API's
+array-shaped response) and the plugin will hydrate from it instead of
+fetching on install:
+
+```ts
+export const abby = createAbby({
+  abbyConfig: { /* as above */ },
+  initialData: {
+    tests: [{ name: "hero", weights: [50, 50] }],
+    flags: [{ name: "newFeature", value: true }],
+    remoteConfig: [{ name: "title", value: "Hello" }],
+  },
+});
+```
 
 ## SSR
 

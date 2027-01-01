@@ -4,41 +4,56 @@ import {
   HttpService,
   type ABConfig,
   type AbbyConfig,
+  type AbbyDataResponse,
+  type IStorageService,
+  type RemoteConfigValue,
   type RemoteConfigValueString,
+  type RemoteConfigValueStringToType,
+  type StorageServiceOptions,
+  type ValidatorType,
 } from "@tryabby/core";
+import type { Infer } from "@tryabby/core/validation";
 import {
   computed,
   defineComponent,
   h,
   inject,
-  onMounted,
-  onUnmounted,
-  provide,
   ref,
   watch,
   type App,
   type ComputedRef,
   type InjectionKey,
-  type Plugin,
   type Ref,
 } from "vue";
 import {
   FlagStorageService,
   RemoteConfigStorageService,
   TestStorageService,
-  withDisableByDefault,
 } from "./StorageService";
 
-export type { ABConfig, AbbyConfig, RemoteConfigValueString };
+export type {
+  ABConfig,
+  AbbyConfig,
+  AbbyDataResponse,
+  RemoteConfigValueString,
+};
 
+/**
+ * Local (evaluated) project data, as returned by core's
+ * `abby.getProjectData()` / `abby.init(...)`. This is the record-shaped
+ * counterpart of the array-shaped {@link AbbyDataResponse} the API returns.
+ */
 export type ProjectData = {
-  tests: Record<string, { selectedVariant: string }>;
+  tests: Record<
+    string,
+    ABConfig & { weights?: Array<number>; selectedVariant?: string }
+  >;
   flags: Record<string, { value: boolean }>;
-  remoteConfig: Record<string, { value: string }>;
+  remoteConfig: Record<string, { value: RemoteConfigValue }>;
 };
 
 export interface AbbyState {
-  abby: Abby<any, any, any, any, any, any>;
+  abby: Abby<any, any, any, any, any, any, any>;
   projectData: Ref<ProjectData>;
   ready: Ref<boolean>;
 }
@@ -56,28 +71,43 @@ export interface CreateAbbyOptions<
   TestName extends string,
   Tests extends Record<TestName, ABConfig>,
   RemoteConfig extends Record<RemoteConfigName, RemoteConfigValueString>,
-  RemoteConfigName extends string,
-  User extends Record<string, unknown>,
+  RemoteConfigName extends Extract<keyof RemoteConfig, string>,
+  Environments extends Array<string>,
+  User extends Record<string, ValidatorType>,
 > {
+  // Core declares AbbyConfig<FlagName, Tests, Environments, RemoteConfigName,
+  // RemoteConfig, User> — note this differs from the Abby class generic order.
   abbyConfig: AbbyConfig<
     FlagName,
-    TestName,
     Tests,
-    RemoteConfig,
+    Environments,
     RemoteConfigName,
+    RemoteConfig,
     User
   >;
-  initialData?: ProjectData;
+  /**
+   * Server-fetched project data in the API's array shape
+   * (`{ tests: [{ name, weights }], flags: [...], remoteConfig: [...] }`),
+   * e.g. for SSR hydration. It is handed to `abby.init(...)` as-is; the
+   * evaluated result seeds the reactive state. When omitted, the plugin
+   * loads project data on install (browser only).
+   */
+  initialData?: AbbyDataResponse;
 }
 
+// Vue's `Plugin` type is a union of object/function shapes, so an interface
+// cannot extend it (TS2312). Declare the object-plugin shape directly; the
+// returned object is still assignable to `Plugin` for `app.use(...)`.
 export interface AbbyPlugin<
   FlagName extends string,
   TestName extends string,
   Tests extends Record<TestName, ABConfig>,
   RemoteConfig extends Record<RemoteConfigName, RemoteConfigValueString>,
-  RemoteConfigName extends string,
-  User extends Record<string, unknown>,
-> extends Plugin {
+  RemoteConfigName extends Extract<keyof RemoteConfig, string>,
+  Environments extends Array<string>,
+  User extends Record<string, ValidatorType>,
+> {
+  install(app: App): void;
   useAbby: (
     name: TestName,
     lookupObject?: Record<string, string>
@@ -85,25 +115,46 @@ export interface AbbyPlugin<
   useFeatureFlag: (name: FlagName) => ComputedRef<boolean>;
   useRemoteConfig: <K extends RemoteConfigName>(
     name: K
-  ) => ComputedRef<RemoteConfig[K]>;
+  ) => ComputedRef<RemoteConfigValueStringToType<RemoteConfig[K]>>;
   useFeatureFlags: () => ComputedRef<Record<FlagName, boolean>>;
-  useRemoteConfigVariables: () => ComputedRef<Record<RemoteConfigName, string>>;
+  useRemoteConfigVariables: () => ComputedRef<
+    Record<RemoteConfigName, RemoteConfigValue>
+  >;
   getFeatureFlagValue: (name: FlagName) => boolean;
-  getRemoteConfig: <K extends RemoteConfigName>(name: K) => RemoteConfig[K];
+  getRemoteConfig: <K extends RemoteConfigName>(
+    name: K
+  ) => RemoteConfigValueStringToType<RemoteConfig[K]>;
   getABTestValue: (name: TestName) => string;
   getVariants: (name: TestName) => string[];
   getABResetFunction: (name: TestName) => () => void;
-  updateUserProperties: (user: User) => void;
-  __abby__: Abby<any, any, any, any, any, any>;
+  updateUserProperties: (
+    user: Partial<{ -readonly [K in keyof User]: Infer<User[K]> }>
+  ) => void;
+  __abby__: Abby<
+    FlagName,
+    TestName,
+    Tests,
+    RemoteConfig,
+    RemoteConfigName,
+    Environments,
+    User
+  >;
 }
 
 export function createAbby<
-  FlagName extends string,
-  TestName extends string,
-  Tests extends Record<TestName, ABConfig>,
-  RemoteConfig extends Record<RemoteConfigName, RemoteConfigValueString>,
-  RemoteConfigName extends string,
-  User extends Record<string, unknown> = Record<string, unknown>,
+  const FlagName extends string,
+  const TestName extends string,
+  const Tests extends Record<TestName, ABConfig>,
+  const RemoteConfig extends Record<
+    RemoteConfigName,
+    RemoteConfigValueString
+  >,
+  const RemoteConfigName extends Extract<keyof RemoteConfig, string>,
+  const Environments extends Array<string> = Array<string>,
+  const User extends Record<string, ValidatorType> = Record<
+    string,
+    ValidatorType
+  >,
 >(
   options: CreateAbbyOptions<
     FlagName,
@@ -111,6 +162,7 @@ export function createAbby<
     Tests,
     RemoteConfig,
     RemoteConfigName,
+    Environments,
     User
   >
 ): AbbyPlugin<
@@ -119,64 +171,73 @@ export function createAbby<
   Tests,
   RemoteConfig,
   RemoteConfigName,
+  Environments,
   User
 > {
   const { abbyConfig, initialData } = options;
 
-  const disableCookies = Boolean(abbyConfig.cookies?.disableByDefault);
-
-  const testStorage = withDisableByDefault(
-    new TestStorageService(),
-    disableCookies
-  );
+  const testStorage = new TestStorageService();
   const flagStorage = new FlagStorageService();
   const remoteConfigStorage = new RemoteConfigStorageService();
 
-  const abby = new Abby(
+  // Core's Abby constructor expects PersistentStorage: get(key) and
+  // set(key, value, options?). The storage services implement core's
+  // IStorageService (projectId, key, value, options?), so bind the
+  // projectId here, like @tryabby/react does. Cookie-consent handling
+  // (cookies.disableByDefault / enableCookies) is core's job: it checks
+  // the flag at write time, so no wrapper is needed here.
+  const adaptStorage = (storage: IStorageService) => ({
+    get: (key: string): string | null => {
+      if (typeof window === "undefined") return null;
+      return storage.get(abbyConfig.projectId, key);
+    },
+    set: (
+      key: string,
+      value: string,
+      storageOptions?: StorageServiceOptions
+    ): void => {
+      if (typeof window === "undefined") return;
+      storage.set(abbyConfig.projectId, key, value, storageOptions);
+    },
+  });
+
+  const abby = new Abby<
+    FlagName,
+    TestName,
+    Tests,
+    RemoteConfig,
+    RemoteConfigName,
+    Environments,
+    User
+  >(
     abbyConfig,
-    testStorage,
-    flagStorage,
-    remoteConfigStorage
+    adaptStorage(testStorage),
+    adaptStorage(flagStorage),
+    adaptStorage(remoteConfigStorage)
   );
 
-  const projectData = ref<ProjectData>(initialData ?? emptyProjectData());
-  const ready = ref<boolean>(Boolean(initialData));
+  const projectData = ref<ProjectData>(emptyProjectData());
+  const ready = ref<boolean>(false);
 
   if (initialData) {
-    abby.init(initialData);
+    // init() evaluates the array-shaped response (rules, stored variants,
+    // local overrides) and returns the record-shaped local data.
+    projectData.value = abby.init(initialData) as ProjectData;
+    ready.value = true;
   }
 
   const state: AbbyState = { abby, projectData, ready };
 
   const syncFromAbby = () => {
-    const data = abby.getProjectData() as ProjectData;
-    projectData.value = data ?? emptyProjectData();
+    projectData.value = abby.getProjectData() as ProjectData;
   };
 
+  // Kept for compatibility with the first version of this package, where
+  // loading/subscribing happened in the provider. `install` now does both,
+  // so the provider is only a marker component and is not required.
   const AbbyProvider = defineComponent({
     name: "AbbyProvider",
     setup() {
-      let unsubscribe: (() => void) | undefined;
-
-      onMounted(async () => {
-        if (!initialData) {
-          try {
-            await abby.loadProjectData();
-          } catch {
-            // network failures should not break the app
-          }
-        }
-        syncFromAbby();
-        ready.value = true;
-        unsubscribe = abby.subscribe(() => {
-          syncFromAbby();
-        });
-      });
-
-      onUnmounted(() => {
-        if (unsubscribe) unsubscribe();
-      });
-
       return () => h("span", { style: { display: "none" } });
     },
   });
@@ -197,8 +258,12 @@ export function createAbby<
   ): { variant: ComputedRef<string>; onAct: () => void } => {
     const ctx = useAbbyContext();
 
+    const rawVariant = computed<string>(
+      () => ctx.projectData.value.tests[name]?.selectedVariant ?? ""
+    );
+
     const variant = computed<string>(() => {
-      const selected = ctx.projectData.value.tests[name]?.selectedVariant;
+      const selected = rawVariant.value;
       if (!selected) return "";
       if (lookupObject && selected in lookupObject) {
         return lookupObject[selected];
@@ -206,8 +271,10 @@ export function createAbby<
       return selected;
     });
 
+    // PING/ACT always carry the raw variant name, never the lookup label:
+    // the server groups events by selectedVariant.
     watch(
-      variant,
+      rawVariant,
       (value) => {
         if (!value) return;
         HttpService.sendData({
@@ -224,7 +291,7 @@ export function createAbby<
     );
 
     const onAct = () => {
-      const value = variant.value;
+      const value = rawVariant.value;
       if (!value) return;
       HttpService.sendData({
         url: abbyConfig.apiUrl,
@@ -249,10 +316,12 @@ export function createAbby<
 
   const useRemoteConfig = <K extends RemoteConfigName>(
     name: K
-  ): ComputedRef<RemoteConfig[K]> => {
+  ): ComputedRef<RemoteConfigValueStringToType<RemoteConfig[K]>> => {
     const ctx = useAbbyContext();
-    return computed<RemoteConfig[K]>(
-      () => ctx.projectData.value.remoteConfig[name]?.value as RemoteConfig[K]
+    return computed(
+      () =>
+        ctx.projectData.value.remoteConfig[name]
+          ?.value as RemoteConfigValueStringToType<RemoteConfig[K]>
     );
   };
 
@@ -270,11 +339,11 @@ export function createAbby<
   };
 
   const useRemoteConfigVariables = (): ComputedRef<
-    Record<RemoteConfigName, string>
+    Record<RemoteConfigName, RemoteConfigValue>
   > => {
     const ctx = useAbbyContext();
-    return computed<Record<RemoteConfigName, string>>(() => {
-      const out = {} as Record<RemoteConfigName, string>;
+    return computed<Record<RemoteConfigName, RemoteConfigValue>>(() => {
+      const out = {} as Record<RemoteConfigName, RemoteConfigValue>;
       for (const [key, entry] of Object.entries(
         ctx.projectData.value.remoteConfig
       )) {
@@ -289,8 +358,9 @@ export function createAbby<
 
   const getRemoteConfig = <K extends RemoteConfigName>(
     name: K
-  ): RemoteConfig[K] =>
-    projectData.value.remoteConfig[name]?.value as RemoteConfig[K];
+  ): RemoteConfigValueStringToType<RemoteConfig[K]> =>
+    projectData.value.remoteConfig[name]
+      ?.value as RemoteConfigValueStringToType<RemoteConfig[K]>;
 
   const getABTestValue = (name: TestName): string =>
     projectData.value.tests[name]?.selectedVariant ?? "";
@@ -298,7 +368,8 @@ export function createAbby<
   const getVariants = (name: TestName): string[] => {
     const test = abbyConfig.tests?.[name];
     if (!test) return [];
-    return test.variants ?? [];
+    // ABConfig.variants is a ReadonlyArray; hand out a mutable copy.
+    return [...test.variants];
   };
 
   const getABResetFunction = (name: TestName): (() => void) => {
@@ -308,9 +379,19 @@ export function createAbby<
     };
   };
 
-  const updateUserProperties = (user: User): void => {
+  const updateUserProperties = (
+    user: Partial<{ -readonly [K in keyof User]: Infer<User[K]> }>
+  ): void => {
+    // Core notifies subscribers after re-evaluating rules; the install-time
+    // subscription refreshes projectData. Sync explicitly as well so the
+    // accessors are current even before/without install.
     abby.updateUserProperties(user);
+    syncFromAbby();
   };
+
+  let unsubscribe: (() => void) | undefined;
+  let installCount = 0;
+  let loadStarted = false;
 
   const plugin: AbbyPlugin<
     FlagName,
@@ -318,22 +399,45 @@ export function createAbby<
     Tests,
     RemoteConfig,
     RemoteConfigName,
+    Environments,
     User
   > = {
     install(app: App) {
       app.provide(ABBY_INJECTION_KEY, state);
       app.component("AbbyProvider", AbbyProvider);
-      if (!initialData && typeof window !== "undefined") {
-        abby
-          .loadProjectData()
-          .catch(() => {
-            // network failures should not break the app
-          })
-          .finally(() => {
-            syncFromAbby();
-            ready.value = true;
-          });
+
+      installCount += 1;
+      if (installCount === 1) {
+        // Subscribe here, not in AbbyProvider: the documented setup is
+        // only `app.use(abby)`, and core notifies on updateUserProperties /
+        // updateFlag / updateRemoteConfig / updateLocalVariant / init.
+        unsubscribe = abby.subscribe((data) => {
+          projectData.value = data as ProjectData;
+        });
+
+        if (!initialData && typeof window !== "undefined" && !loadStarted) {
+          loadStarted = true;
+          abby
+            .loadProjectData()
+            .catch(() => {
+              // network failures should not break the app
+            })
+            .finally(() => {
+              syncFromAbby();
+              ready.value = true;
+            });
+        }
       }
+
+      const originalUnmount = app.unmount.bind(app);
+      app.unmount = () => {
+        installCount = Math.max(0, installCount - 1);
+        if (installCount === 0 && unsubscribe) {
+          unsubscribe();
+          unsubscribe = undefined;
+        }
+        originalUnmount();
+      };
     },
     useAbby,
     useFeatureFlag,
@@ -357,4 +461,4 @@ export {
   RemoteConfigStorageService,
   TestStorageService,
 } from "./StorageService";
-export type { StorageService } from "./StorageService";
+export type { IStorageService as StorageService } from "@tryabby/core";
