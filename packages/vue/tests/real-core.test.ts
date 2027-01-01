@@ -85,4 +85,87 @@ describe("@tryabby/vue with real @tryabby/core", () => {
       })
     ).not.toThrow();
   });
+
+  it("returns core remote config defaults before project data loads", () => {
+    const abby = createAbby({
+      abbyConfig: {
+        ...config,
+        remoteConfig: { title: "String" as const, amount: "Number" as const },
+      },
+    });
+    // No initialData and not installed: nothing has loaded yet, but the
+    // declared non-nullable types must already hold.
+    expect(abby.getRemoteConfig("amount")).toBe(0);
+    expect(abby.getRemoteConfig("amount").toFixed(2)).toBe("0.00");
+    expect(abby.getRemoteConfig("title")).toBe("");
+
+    // Composables need an installed plugin; empty initialData keeps install
+    // from fetching while leaving every remote config entry missing.
+    const hydrated = createAbby({
+      abbyConfig: {
+        ...config,
+        remoteConfig: { title: "String" as const, amount: "Number" as const },
+      },
+      initialData: { tests: [], flags: [], remoteConfig: [] },
+    });
+    let amount: any;
+    let variables: any;
+    const app = createApp(
+      defineComponent({
+        setup() {
+          amount = hydrated.useRemoteConfig("amount");
+          variables = hydrated.useRemoteConfigVariables();
+          return () => h("div");
+        },
+      })
+    );
+    app.use(hydrated);
+    app.mount(document.createElement("div"));
+    expect(amount.value).toBe(0);
+    expect(variables.value).toEqual({ title: "", amount: 0 });
+    app.unmount();
+  });
+
+  it("adopts server-selected initialVariants so hydration matches SSR", () => {
+    // Simulate the server render: it selects a variant and serializes it.
+    const server = createAbby({ abbyConfig: config, initialData });
+    const serverVariants = server.getInitialVariants();
+    expect(["a", "b"]).toContain(serverVariants.hero);
+
+    // Fresh browser (no cookie yet): the client must reuse the server
+    // variant instead of rolling its own.
+    clearCookies();
+    const client = createAbby({
+      abbyConfig: config,
+      initialData,
+      initialVariants: serverVariants,
+    });
+    expect(client.getABTestValue("hero")).toBe(serverVariants.hero);
+    expect(document.cookie).toContain(
+      `__abby__ab__proj_real_hero=${serverVariants.hero}`
+    );
+  });
+
+  it("never overwrites a persisted variant with initialVariants", () => {
+    const first = createAbby({ abbyConfig: config, initialData });
+    const sticky = first.getABTestValue("hero");
+    const other = sticky === "a" ? "b" : "a";
+
+    const second = createAbby({
+      abbyConfig: config,
+      initialData,
+      initialVariants: { hero: other },
+    });
+    expect(second.getABTestValue("hero")).toBe(sticky);
+  });
+
+  it("ignores initialVariants that are not configured variants", () => {
+    const abby = createAbby({
+      abbyConfig: config,
+      initialData,
+      initialVariants: { hero: "not-a-variant" },
+    });
+    expect(["a", "b"]).toContain(abby.getABTestValue("hero"));
+    expect(document.cookie).not.toContain("not-a-variant");
+  });
 });

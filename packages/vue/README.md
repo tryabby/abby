@@ -87,3 +87,21 @@ export const abby = createAbby({
 All cookie access is guarded by `typeof window === "undefined"`, and variants
 start as `""` until data is available, so the package is safe to use during
 server-side rendering.
+
+`initialData` only carries test weights, not the variant the server
+selected, so pass that selection to the client explicitly or hydration may
+render a different variant than the server did. Serialize
+`abby.getInitialVariants()` with the page on the server and hand it back as
+`initialVariants` on the client:
+
+```ts
+// server
+const abby = createAbby({ abbyConfig, initialData });
+const initialVariants = abby.getInitialVariants(); // e.g. { hero: "a" }
+
+// client
+const abby = createAbby({ abbyConfig, initialData, initialVariants });
+```
+
+A variant already persisted in the browser from an earlier visit is never
+overwritten by `initialVariants`.

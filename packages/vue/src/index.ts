@@ -93,6 +93,16 @@ export interface CreateAbbyOptions<
    * loads project data on install (browser only).
    */
   initialData?: AbbyDataResponse;
+  /**
+   * Variants selected during server rendering, as returned by
+   * `getInitialVariants()` on the server. `initialData` only carries test
+   * weights, so without this the client could randomly select a different
+   * variant than the one in the server-rendered markup. Pass the
+   * server-selected variants here on the client so hydration matches.
+   * A variant already persisted in the browser (sticky assignment from an
+   * earlier visit) is never overwritten.
+   */
+  initialVariants?: Partial<Record<TestName, string>>;
 }
 
 // Vue's `Plugin` type is a union of object/function shapes, so an interface
@@ -125,6 +135,12 @@ export interface AbbyPlugin<
     name: K
   ) => RemoteConfigValueStringToType<RemoteConfig[K]>;
   getABTestValue: (name: TestName) => string;
+  /**
+   * Currently selected variant per test, for SSR: serialize the result on
+   * the server and pass it as `initialVariants` when creating the plugin
+   * on the client, so hydration reuses the server-rendered variant.
+   */
+  getInitialVariants: () => Partial<Record<TestName, string>>;
   getVariants: (name: TestName) => string[];
   getABResetFunction: (name: TestName) => () => void;
   updateUserProperties: (
@@ -174,7 +190,7 @@ export function createAbby<
   Environments,
   User
 > {
-  const { abbyConfig, initialData } = options;
+  const { abbyConfig, initialData, initialVariants } = options;
 
   const testStorage = new TestStorageService();
   const flagStorage = new FlagStorageService();
@@ -219,6 +235,29 @@ export function createAbby<
   const projectData = ref<ProjectData>(emptyProjectData());
   const ready = ref<boolean>(false);
 
+  if (initialVariants) {
+    // Adopt the server-selected variants before init() evaluates the data,
+    // so getTestVariant() finds them persisted instead of rolling a new
+    // random variant that would not match the server-rendered markup.
+    // Never overwrite a variant already persisted in this browser: that
+    // sticky assignment from an earlier visit wins. With
+    // cookies.disableByDefault core blocks the write and deterministically
+    // picks the highest-weight variant on both sides instead.
+    for (const [name, variant] of Object.entries(initialVariants) as Array<
+      [string, string | undefined]
+    >) {
+      if (!variant) continue;
+      const test = abbyConfig.tests?.[name as TestName];
+      if (!test || !(test.variants as ReadonlyArray<string>).includes(variant))
+        continue;
+      if (testStorage.get(abbyConfig.projectId, name) != null) continue;
+      abby.updateLocalVariant(
+        name as TestName,
+        variant as Tests[TestName]["variants"][number]
+      );
+    }
+  }
+
   if (initialData) {
     // init() evaluates the array-shaped response (rules, stored variants,
     // local overrides) and returns the record-shaped local data.
@@ -227,6 +266,25 @@ export function createAbby<
   }
 
   const state: AbbyState = { abby, projectData, ready };
+
+  // Core's getRemoteConfig throws when the key is absent from its internal
+  // data (e.g. init() received a response without that key) and no
+  // fallback/default value is configured. Guard it and fall back to the
+  // type default core itself seeds in its constructor.
+  const coreRemoteConfigValue = (name: RemoteConfigName): RemoteConfigValue => {
+    try {
+      return abby.getRemoteConfig(name);
+    } catch {
+      switch (abbyConfig.remoteConfig?.[name]) {
+        case "Number":
+          return 0;
+        case "JSON":
+          return {};
+        default:
+          return "";
+      }
+    }
+  };
 
   const syncFromAbby = () => {
     projectData.value = abby.getProjectData() as ProjectData;
@@ -318,11 +376,19 @@ export function createAbby<
     name: K
   ): ComputedRef<RemoteConfigValueStringToType<RemoteConfig[K]>> => {
     const ctx = useAbbyContext();
-    return computed(
-      () =>
-        ctx.projectData.value.remoteConfig[name]
-          ?.value as RemoteConfigValueStringToType<RemoteConfig[K]>
-    );
+    return computed(() => {
+      const entry = ctx.projectData.value.remoteConfig[name];
+      // Until project data has loaded the reactive entry is missing; fall
+      // back to core, which seeds configured defaults in its constructor,
+      // so the declared non-nullable type holds from the first render.
+      // (Seeding from abby.getProjectData() instead would also select test
+      // variants before their weights arrive.)
+      return (entry
+        ? entry.value
+        : coreRemoteConfigValue(name)) as RemoteConfigValueStringToType<
+        RemoteConfig[K]
+      >;
+    });
   };
 
   const useFeatureFlags = (): ComputedRef<Record<FlagName, boolean>> => {
@@ -344,6 +410,14 @@ export function createAbby<
     const ctx = useAbbyContext();
     return computed<Record<RemoteConfigName, RemoteConfigValue>>(() => {
       const out = {} as Record<RemoteConfigName, RemoteConfigValue>;
+      // Configured keys start at core's defaults until data loads (see
+      // useRemoteConfig), then the loaded entries take over.
+      for (const key of Object.keys(abbyConfig.remoteConfig ?? {})) {
+        const entry = ctx.projectData.value.remoteConfig[key];
+        out[key as RemoteConfigName] = entry
+          ? entry.value
+          : coreRemoteConfigValue(key as RemoteConfigName);
+      }
       for (const [key, entry] of Object.entries(
         ctx.projectData.value.remoteConfig
       )) {
@@ -358,12 +432,28 @@ export function createAbby<
 
   const getRemoteConfig = <K extends RemoteConfigName>(
     name: K
-  ): RemoteConfigValueStringToType<RemoteConfig[K]> =>
-    projectData.value.remoteConfig[name]
-      ?.value as RemoteConfigValueStringToType<RemoteConfig[K]>;
+  ): RemoteConfigValueStringToType<RemoteConfig[K]> => {
+    const entry = projectData.value.remoteConfig[name];
+    // Same core-default fallback as useRemoteConfig while data loads.
+    return (entry
+      ? entry.value
+      : coreRemoteConfigValue(name)) as RemoteConfigValueStringToType<
+      RemoteConfig[K]
+    >;
+  };
 
   const getABTestValue = (name: TestName): string =>
     projectData.value.tests[name]?.selectedVariant ?? "";
+
+  const getInitialVariants = (): Partial<Record<TestName, string>> => {
+    const out: Partial<Record<TestName, string>> = {};
+    for (const [name, test] of Object.entries(projectData.value.tests)) {
+      if (test.selectedVariant) {
+        out[name as TestName] = test.selectedVariant;
+      }
+    }
+    return out;
+  };
 
   const getVariants = (name: TestName): string[] => {
     const test = abbyConfig.tests?.[name];
@@ -447,6 +537,7 @@ export function createAbby<
     getFeatureFlagValue,
     getRemoteConfig,
     getABTestValue,
+    getInitialVariants,
     getVariants,
     getABResetFunction,
     updateUserProperties,
