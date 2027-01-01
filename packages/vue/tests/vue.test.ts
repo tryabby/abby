@@ -30,6 +30,8 @@ vi.mock("@tryabby/core", () => {
       abbyInstances.push(this);
     }
     getProjectData = getProjectDataMock;
+    setLocalOverrides = vi.fn();
+    clearLocalVariant = vi.fn();
     init = initMock;
     loadProjectData = loadProjectDataMock;
     subscribe = subscribeMock;

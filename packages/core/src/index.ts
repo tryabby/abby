@@ -570,6 +570,21 @@ export class Abby<
   }
 
   /**
+   * Helper function to clear the local override for a test, e.g. when
+   * resetting an assignment. Only the in-memory override is removed;
+   * removing the persisted value is the storage layer's job, as
+   * PersistentStorage has no remove operation. Without this, an override
+   * recorded by updateLocalVariant / setLocalOverrides keeps winning in
+   * development even after the persisted assignment is deleted.
+   * @param key the name of the test
+   */
+  clearLocalVariant<T extends keyof Tests>(key: T) {
+    this.testOverrides.delete(key);
+
+    this.notifyListeners();
+  }
+
+  /**
    * Helper function to update the locally stored value of a feature flag
    * @param name the name of the feature flag
    * @param value the value to override the feature flag with

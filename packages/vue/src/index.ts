@@ -235,14 +235,49 @@ export function createAbby<
   const projectData = ref<ProjectData>(emptyProjectData());
   const ready = ref<boolean>(false);
 
+  // Apply any stored cookie consent before adopting initialVariants or
+  // evaluating initialData. Core reads consent in init() via
+  // setLocalOverrides(document.cookie), but adoption happens before init:
+  // without this, a stored opt-out with no assignment cookie yet would
+  // still get a variant cookie written during adoption, and the opt-out
+  // applied afterwards would not remove it.
+  if (typeof document !== "undefined") {
+    abby.setLocalOverrides(document.cookie);
+  }
+
+  // Server-selected variants adopted while cookies are disabled are kept
+  // in memory only, never persisted. useAbby / getABTestValue /
+  // getInitialVariants consult this map so hydration still matches the
+  // server-rendered markup for opted-out visitors.
+  const seededVariants = ref<Record<string, string>>({});
+
+  const cookiesDisabled = (): boolean =>
+    abbyConfig.cookies?.disableByDefault === true;
+
+  // The in-memory seeded variant for a test, if it should currently win:
+  // cookies disabled and no persisted assignment. A persisted assignment
+  // always wins and is never overwritten.
+  const seededVariant = (name: TestName): string | undefined => {
+    if (!cookiesDisabled()) return undefined;
+    if (testStorage.get(abbyConfig.projectId, name) != null) return undefined;
+    return seededVariants.value[name];
+  };
+
   if (initialVariants) {
     // Adopt the server-selected variants before init() evaluates the data,
     // so getTestVariant() finds them persisted instead of rolling a new
     // random variant that would not match the server-rendered markup.
     // Never overwrite a variant already persisted in this browser: that
-    // sticky assignment from an earlier visit wins. With
-    // cookies.disableByDefault core blocks the write and deterministically
-    // picks the highest-weight variant on both sides instead.
+    // sticky assignment from an earlier visit wins.
+    //
+    // Persist directly through storage instead of abby.updateLocalVariant:
+    // that also records a core testOverride, which development reads first
+    // and a cookie-only reset cannot clear. With cookies disabled (stored
+    // opt-out or cookies.disableByDefault) nothing is persisted at all;
+    // the selection lives in seededVariants for this page load only. Note
+    // granting consent later via __abby__.enableCookies() persists core's
+    // own selection, not the seeded one, so consent should be settled
+    // before createAbby or the page reloaded after granting it.
     for (const [name, variant] of Object.entries(initialVariants) as Array<
       [string, string | undefined]
     >) {
@@ -251,10 +286,13 @@ export function createAbby<
       if (!test || !(test.variants as ReadonlyArray<string>).includes(variant))
         continue;
       if (testStorage.get(abbyConfig.projectId, name) != null) continue;
-      abby.updateLocalVariant(
-        name as TestName,
-        variant as Tests[TestName]["variants"][number]
-      );
+      if (cookiesDisabled()) {
+        seededVariants.value[name as TestName] = variant;
+      } else {
+        testStorage.set(abbyConfig.projectId, name, variant, {
+          expiresInDays: abbyConfig.cookies?.expiresInDays,
+        });
+      }
     }
   }
 
@@ -317,7 +355,10 @@ export function createAbby<
     const ctx = useAbbyContext();
 
     const rawVariant = computed<string>(
-      () => ctx.projectData.value.tests[name]?.selectedVariant ?? ""
+      () =>
+        seededVariant(name) ??
+        ctx.projectData.value.tests[name]?.selectedVariant ??
+        ""
     );
 
     const variant = computed<string>(() => {
@@ -443,13 +484,16 @@ export function createAbby<
   };
 
   const getABTestValue = (name: TestName): string =>
-    projectData.value.tests[name]?.selectedVariant ?? "";
+    seededVariant(name) ??
+    projectData.value.tests[name]?.selectedVariant ??
+    "";
 
   const getInitialVariants = (): Partial<Record<TestName, string>> => {
     const out: Partial<Record<TestName, string>> = {};
     for (const [name, test] of Object.entries(projectData.value.tests)) {
-      if (test.selectedVariant) {
-        out[name as TestName] = test.selectedVariant;
+      const selected = seededVariant(name as TestName) ?? test.selectedVariant;
+      if (selected) {
+        out[name as TestName] = selected;
       }
     }
     return out;
@@ -464,6 +508,13 @@ export function createAbby<
 
   const getABResetFunction = (name: TestName): (() => void) => {
     return () => {
+      // Clear every layer that can hold the assignment: the in-memory
+      // seeded variant, core's dev testOverride (recorded by
+      // updateLocalVariant / setLocalOverrides, read first in
+      // development), and the persisted cookie. Deleting only the cookie
+      // left the override winning, so repeated resets changed nothing.
+      delete seededVariants.value[name];
+      abby.clearLocalVariant(name);
       testStorage.remove(abbyConfig.projectId, name);
       syncFromAbby();
     };

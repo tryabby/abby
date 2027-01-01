@@ -244,6 +244,21 @@ describe("Abby", () => {
 
     abby.updateLocalVariant("a", "variant1");
     expect(abby.getTestVariant("a")).toBe("variant1");
+
+    // Clearing the override stops it winning in development, so a reset
+    // that deletes the persisted assignment can actually take effect.
+    // Cookies disabled makes the fallback deterministic (first variant).
+    const optedOut = new Abby({
+      environments: [""],
+      currentEnvironment: "",
+      projectId: "",
+      tests: { a: { variants: ["variant1", "variant2"] } },
+      cookies: { disableByDefault: true },
+    });
+    optedOut.updateLocalVariant("a", "variant2");
+    expect(optedOut.getTestVariant("a")).toBe("variant2");
+    optedOut.clearLocalVariant("a");
+    expect(optedOut.getTestVariant("a")).toBe("variant1");
   });
 
   it("updates local feature flag", () => {

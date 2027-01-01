@@ -159,6 +159,95 @@ describe("@tryabby/vue with real @tryabby/core", () => {
     expect(second.getABTestValue("hero")).toBe(sticky);
   });
 
+  it("applies stored opt-out before adopting initialVariants", () => {
+    // Stored consent "false", no assignment cookie yet. Adoption must not
+    // write a variant cookie, but the server-selected variant is kept in
+    // memory so hydration still matches. Weights [1, 0] make core's own
+    // fallback deterministically "a", so "b" can only come from the seed.
+    document.cookie = "__abby__ab__proj_real_$_abcc_$=false; path=/";
+    const abby = createAbby({
+      abbyConfig: { ...config, cookies: {} },
+      initialData: {
+        ...initialData,
+        tests: [{ name: "hero", weights: [1, 0] }],
+      },
+      initialVariants: { hero: "b" },
+    });
+    expect(abby.getABTestValue("hero")).toBe("b");
+    expect(abby.getInitialVariants()).toEqual({ hero: "b" });
+    expect(document.cookie).not.toContain("__abby__ab__proj_real_hero=");
+  });
+
+  it("writes no assignment cookie for opted-out visitors without initialVariants", () => {
+    document.cookie = "__abby__ab__proj_real_$_abcc_$=false; path=/";
+    const abby = createAbby({
+      abbyConfig: { ...config, cookies: {} },
+      initialData: {
+        ...initialData,
+        tests: [{ name: "hero", weights: [1, 0] }],
+      },
+    });
+    expect(abby.getABTestValue("hero")).toBe("a");
+    expect(document.cookie).not.toContain("__abby__ab__proj_real_hero=");
+  });
+
+  it("stored consent true overrides cookies.disableByDefault on adoption", () => {
+    document.cookie = "__abby__ab__proj_real_$_abcc_$=true; path=/";
+    const abby = createAbby({
+      abbyConfig: { ...config, cookies: { disableByDefault: true } },
+      initialData: {
+        ...initialData,
+        tests: [{ name: "hero", weights: [1, 0] }],
+      },
+      initialVariants: { hero: "b" },
+    });
+    expect(abby.getABTestValue("hero")).toBe("b");
+    expect(document.cookie).toContain("__abby__ab__proj_real_hero=b");
+  });
+
+  it("reset clears a seeded variant without writing a cookie", () => {
+    document.cookie = "__abby__ab__proj_real_$_abcc_$=false; path=/";
+    const abby = createAbby({
+      abbyConfig: { ...config, cookies: {} },
+      initialData: {
+        ...initialData,
+        tests: [{ name: "hero", weights: [1, 0] }],
+      },
+      initialVariants: { hero: "b" },
+    });
+    expect(abby.getABTestValue("hero")).toBe("b");
+    abby.getABResetFunction("hero")();
+    expect(abby.getABTestValue("hero")).toBe("a");
+    expect(document.cookie).not.toContain("__abby__ab__proj_real_hero=");
+  });
+
+  it("reset clears the dev override left by adoption", () => {
+    // In development core reads testOverrides first; adoption (and init's
+    // setLocalOverrides) must not leave an override that survives reset.
+    process.env.NODE_ENV = "development";
+    try {
+      const abby = createAbby({
+        abbyConfig: { ...config, cookies: {} },
+        initialData: {
+          ...initialData,
+          tests: [{ name: "hero", weights: [1, 0] }],
+        },
+        initialVariants: { hero: "b" },
+      });
+      expect(abby.getABTestValue("hero")).toBe("b");
+      expect(document.cookie).toContain("__abby__ab__proj_real_hero=b");
+
+      abby.getABResetFunction("hero")();
+      expect(abby.getABTestValue("hero")).toBe("a");
+
+      // Repeated resets keep working instead of sticking on "b".
+      abby.getABResetFunction("hero")();
+      expect(abby.getABTestValue("hero")).toBe("a");
+    } finally {
+      process.env.NODE_ENV = "test";
+    }
+  });
+
   it("ignores initialVariants that are not configured variants", () => {
     const abby = createAbby({
       abbyConfig: config,
