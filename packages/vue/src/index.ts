@@ -241,26 +241,35 @@ export function createAbby<
   // setLocalOverrides(document.cookie), but adoption happens before
   // init: without this, a stored opt-out with no assignment cookie yet
   // would still get a variant cookie written during adoption. Read
-  // only the consent cookie here (exact name, no decoding that can
-  // throw): a stale/malformed override cookie must not abort plugin
-  // creation, and the remaining overrides are applied by core init().
+  // only the consent cookie here: a stale/malformed override cookie
+  // must not abort plugin creation, and the remaining overrides are
+  // applied by core init(). Mirror core's parseCookies semantics for
+  // that one cookie -- names are URL-decoded before comparing and the
+  // last match wins -- so an opt-out written with an encoded name
+  // (%24 for $) is still recognized. Malformed %-escapes keep their
+  // raw form instead of throwing.
   if (typeof document !== "undefined") {
     const consentName = `__abby__ab__${abbyConfig.projectId}_$_abcc_$`;
+    const safeDecode = (value: string): string => {
+      try {
+        return decodeURIComponent(value);
+      } catch {
+        return value;
+      }
+    };
+    let consentValue: string | undefined;
     for (const part of document.cookie.split(";")) {
       const trimmed = part.trim();
-      if (!trimmed.startsWith(`${consentName}=`)) continue;
-      const rawValue = trimmed.slice(consentName.length + 1);
-      let consentValue = rawValue;
-      try {
-        consentValue = decodeURIComponent(rawValue);
-      } catch {
-        // keep the raw value; anything but "true" means opted out
-      }
+      const eq = trimmed.indexOf("=");
+      if (eq === -1) continue;
+      if (safeDecode(trimmed.slice(0, eq)) !== consentName) continue;
+      consentValue = safeDecode(trimmed.slice(eq + 1));
+    }
+    if (consentValue !== undefined) {
       abbyConfig.cookies = {
         ...abbyConfig.cookies,
         disableByDefault: consentValue !== "true",
       };
-      break;
     }
   }
 
@@ -325,15 +334,44 @@ export function createAbby<
     return seededVariants.value[name];
   };
 
+  // Tests the caller explicitly seeded via initialVariants (valid
+  // variants only), derived up front so resolution never depends on
+  // adoption order. A seed may show before project data loads -- that
+  // is its purpose -- while an unseeded persisted assignment stays
+  // hidden until data is available (ready), so client setup renders
+  // the same "" the server did instead of flipping markup during
+  // hydration. ready is a ref, so computeds reading resolvedVariant
+  // recompute when loading finishes.
+  const explicitSeedNames = new Set<string>(
+    initialVariants
+      ? (Object.entries(initialVariants) as Array<[string, string | undefined]>)
+          .filter(
+            ([name, variant]) =>
+              variant != null &&
+              (
+                abbyConfig.tests?.[name as TestName]?.variants as
+                  | ReadonlyArray<string>
+                  | undefined
+              )?.includes(variant)
+          )
+          .map(([name]) => name)
+      : []
+  );
+  const persistedVariant = (name: TestName): string | null =>
+    ready.value || explicitSeedNames.has(name)
+      ? testStorage.get(abbyConfig.projectId, name)
+      : null;
+
   // Single resolution order for every accessor: an explicit local
   // override (__abby__.updateLocalVariant, never persisted while
   // opted out) beats the adopted seed; the seed beats core's own pick
-  // while cookies are disabled; a persisted assignment beats possibly
-  // stale projectData (e.g. right after enableCookies()).
+  // while cookies are disabled; a persisted assignment (once data is
+  // available, or for an explicitly seeded test) beats possibly stale
+  // projectData (e.g. right after enableCookies()).
   const resolvedVariant = (name: TestName): string =>
     abby.getLocalVariant(name) ??
     seededVariant(name) ??
-    testStorage.get(abbyConfig.projectId, name) ??
+    persistedVariant(name) ??
     projectData.value.tests[name]?.selectedVariant ??
     "";
 

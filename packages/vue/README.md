@@ -104,7 +104,9 @@ const abby = createAbby({ abbyConfig, initialData, initialVariants });
 ```
 
 A variant already persisted in the browser from an earlier visit is never
-overwritten by `initialVariants`. Stored cookie consent is applied before
+overwritten by `initialVariants`; without `initialData` or
+`initialVariants` it also stays hidden (variant `""`) until project data
+has loaded, so hydration matches the server's empty state. Stored cookie consent is applied before
 adoption: if the visitor has opted out (or `cookies.disableByDefault` is
 set), the server-selected variant is kept in memory for that page load only
 and no assignment cookie is written.

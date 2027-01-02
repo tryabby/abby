@@ -447,4 +447,88 @@ describe("@tryabby/vue with real @tryabby/core", () => {
     clearCookies();
     expect(second.getABTestValue("hero")).toBe("b");
   });
+
+  it("keeps an unseeded persisted variant empty until data loads", async () => {
+    // No initialData/initialVariants: the server renders "", so client
+    // setup must too, even with a persisted assignment. Once project
+    // data is available the persisted variant shows (and wins over
+    // core's own pick: weights [1, 0] would select "a").
+    document.cookie = "__abby__ab__proj_real_hero=b; path=/";
+    (window as any).__abby_data__ = {
+      ...initialData,
+      tests: [{ name: "hero", weights: [1, 0] }],
+    };
+    try {
+      const abby = createAbby({ abbyConfig: config });
+      expect(abby.getABTestValue("hero")).toBe("");
+      expect(abby.getInitialVariants()).toEqual({});
+
+      let result: any;
+      const app = createApp(
+        defineComponent({
+          setup() {
+            result = abby.useAbby("hero");
+            return () => h("div");
+          },
+        })
+      );
+      app.use(abby);
+      app.mount(document.createElement("div"));
+      await nextTick();
+      await nextTick();
+      expect(result.variant.value).toBe("b");
+      expect(abby.getABTestValue("hero")).toBe("b");
+      app.unmount();
+    } finally {
+      delete (window as any).__abby_data__;
+    }
+  });
+
+  it("shows an explicit initialVariants seed before data loads", () => {
+    // The seed is the exception to the empty-until-loaded rule: it is
+    // what the server rendered, so hydration must see it immediately.
+    const abby = createAbby({
+      abbyConfig: config,
+      initialVariants: { hero: "b" },
+    });
+    expect(abby.getABTestValue("hero")).toBe("b");
+    expect(document.cookie).toContain("__abby__ab__proj_real_hero=b");
+  });
+
+  it("recognizes an opt-out written with an encoded consent cookie name", () => {
+    // Core's parseCookies URL-decodes names; the early consent read
+    // must too, or adoption writes an assignment cookie before init()
+    // applies the opt-out.
+    document.cookie = "__abby__ab__proj_real_%24_abcc_%24=false; path=/";
+    const abby = createAbby({
+      abbyConfig: { ...config, cookies: {} },
+      initialVariants: { hero: "b" },
+    });
+    expect(abby.getABTestValue("hero")).toBe("b");
+    expect(document.cookie).not.toContain("__abby__ab__proj_real_hero=");
+  });
+
+  it("uses the last consent cookie, like core's parseCookies", () => {
+    // The cookie jar presents the encoded name before the plain one,
+    // so the plain cookie is the last match in document.cookie and
+    // decides -- exactly what core's parseCookies would conclude.
+    document.cookie = "__abby__ab__proj_real_$_abcc_$=false; path=/";
+    document.cookie = "__abby__ab__proj_real_%24_abcc_%24=true; path=/";
+    const optedOut = createAbby({
+      abbyConfig: { ...config, cookies: {} },
+      initialVariants: { hero: "b" },
+    });
+    expect(optedOut.getABTestValue("hero")).toBe("b");
+    expect(document.cookie).not.toContain("__abby__ab__proj_real_hero=");
+
+    clearCookies();
+    document.cookie = "__abby__ab__proj_real_$_abcc_$=true; path=/";
+    document.cookie = "__abby__ab__proj_real_%24_abcc_%24=false; path=/";
+    const granted = createAbby({
+      abbyConfig: { ...config, cookies: { disableByDefault: true } },
+      initialVariants: { hero: "b" },
+    });
+    expect(granted.getABTestValue("hero")).toBe("b");
+    expect(document.cookie).toContain("__abby__ab__proj_real_hero=b");
+  });
 });
