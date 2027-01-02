@@ -244,6 +244,21 @@ describe("Abby", () => {
 
     abby.updateLocalVariant("a", "variant1");
     expect(abby.getTestVariant("a")).toBe("variant1");
+
+    // Clearing the override stops it winning in development, so a reset
+    // that deletes the persisted assignment can actually take effect.
+    // Cookies disabled makes the fallback deterministic (first variant).
+    const optedOut = new Abby({
+      environments: [""],
+      currentEnvironment: "",
+      projectId: "",
+      tests: { a: { variants: ["variant1", "variant2"] } },
+      cookies: { disableByDefault: true },
+    });
+    optedOut.updateLocalVariant("a", "variant2");
+    expect(optedOut.getTestVariant("a")).toBe("variant2");
+    optedOut.clearLocalVariant("a");
+    expect(optedOut.getTestVariant("a")).toBe("variant1");
   });
 
   it("updates local feature flag", () => {
@@ -667,5 +682,74 @@ describe("Abby", () => {
     });
 
     expect(abby.getRemoteConfig("remoteConfig1")).toBe("defaultremoteConfig1");
+  });
+});
+
+describe("Abby local overrides hardening", () => {
+  it("getLocalVariant reads back updateLocalVariant and clears", () => {
+    const abby = new Abby({
+      environments: [""],
+      currentEnvironment: "",
+      projectId: "p",
+      tests: { a: { variants: ["variant1", "variant2"] } },
+      cookies: { disableByDefault: true },
+    });
+    expect(abby.getLocalVariant("a")).toBeUndefined();
+    abby.updateLocalVariant("a", "variant2");
+    expect(abby.getLocalVariant("a")).toBe("variant2");
+    abby.clearLocalVariant("a");
+    expect(abby.getLocalVariant("a")).toBeUndefined();
+  });
+
+  it("setLocalOverrides skips stale and malformed override cookies", () => {
+    const abby = new Abby({
+      environments: [""],
+      currentEnvironment: "",
+      projectId: "p",
+      tests: { a: { variants: ["variant1", "variant2"] } },
+      remoteConfig: { opts: "JSON" },
+    });
+    expect(() =>
+      abby.setLocalOverrides(
+        "__abby__rc__p_removedKey=whatever; __abby__rc__p_opts=not-json; broken=%E0%A4%A; __abby__ab__p_$_abcc_$=false"
+      )
+    ).not.toThrow();
+    // Consent in the same cookie string is still applied.
+    expect(abby.getConfig().cookies?.disableByDefault).toBe(true);
+  });
+
+  it("enableCookies and disableCookies notify subscribers", () => {
+    const abby = new Abby({
+      environments: [""],
+      currentEnvironment: "",
+      projectId: "p",
+      tests: { a: { variants: ["variant1", "variant2"] } },
+      cookies: { disableByDefault: true },
+    });
+    const listener = vi.fn();
+    abby.subscribe(listener);
+    abby.enableCookies();
+    expect(listener).toHaveBeenCalledTimes(1);
+    abby.disableCookies();
+    expect(listener).toHaveBeenCalledTimes(2);
+  });
+
+  it("getProjectData does not mutate the config tests record", () => {
+    const tests = { a: { variants: ["variant1", "variant2"] } };
+    const abby = new Abby({
+      environments: [""],
+      currentEnvironment: "",
+      projectId: "p",
+      tests,
+      cookies: { disableByDefault: true },
+    });
+    abby.init({
+      tests: [{ name: "a", weights: [1, 0] }],
+      flags: [],
+      remoteConfig: [],
+    });
+    const data = abby.getProjectData();
+    expect(data.tests.a.selectedVariant).toBe("variant1");
+    expect(tests).toEqual({ a: { variants: ["variant1", "variant2"] } });
   });
 });

@@ -184,7 +184,7 @@ export class Abby<
       },
       {} as LocalData["flags"]
     );
-    this.#data.tests = config.tests ?? ({} as any);
+    this.#data.tests = { ...(config.tests ?? {}) } as any;
     this.#data.remoteConfig = Object.keys(config.remoteConfig ?? {}).reduce(
       (acc, remoteConfigName) => {
         acc[remoteConfigName as RemoteConfigName] = {
@@ -281,7 +281,7 @@ export class Abby<
           };
           return acc;
         },
-        (this.config.tests ?? {}) as any
+        { ...(this.config.tests ?? {}) } as any
       ),
       flags: data.flags.reduce(
         (acc, { name, value, ruleSet }) => {
@@ -329,15 +329,18 @@ export class Abby<
           };
           return acc;
         },
-        this.#data.tests
+        {} as LocalData<FlagName, TestName, RemoteConfigName>["tests"]
       ),
-      flags: Object.keys(this.#data.flags).reduce((acc, flagName) => {
-        acc[flagName as FlagName] = {
-          value: this.getFeatureFlag(flagName as FlagName),
-          ruleSet: this.#data.flags[flagName as FlagName].ruleSet,
-        };
-        return acc;
-      }, this.#data.flags),
+      flags: Object.keys(this.#data.flags).reduce(
+        (acc, flagName) => {
+          acc[flagName as FlagName] = {
+            value: this.getFeatureFlag(flagName as FlagName),
+            ruleSet: this.#data.flags[flagName as FlagName].ruleSet,
+          };
+          return acc;
+        },
+        {} as LocalData<FlagName, TestName, RemoteConfigName>["flags"]
+      ),
       remoteConfig: Object.keys(this.#data.remoteConfig).reduce(
         (acc, remoteConfigName) => {
           acc[remoteConfigName as RemoteConfigName] = {
@@ -348,7 +351,7 @@ export class Abby<
           };
           return acc;
         },
-        this.#data.remoteConfig
+        {} as LocalData<FlagName, TestName, RemoteConfigName>["remoteConfig"]
       ),
     };
   }
@@ -570,6 +573,37 @@ export class Abby<
   }
 
   /**
+   * Helper function to read the local override for a test, if any.
+   * Overrides are recorded by updateLocalVariant / setLocalOverrides.
+   * Framework wrappers need this to let an explicit override win over
+   * their own in-memory selection (e.g. an SSR-seeded variant kept for
+   * opted-out visitors, where the override is never persisted and so
+   * cannot be read back from storage).
+   * @param key the name of the test
+   * @returns the override variant, or undefined when there is none
+   */
+  getLocalVariant<T extends keyof Tests>(
+    key: T
+  ): Tests[T]["variants"][number] | undefined {
+    return this.testOverrides.get(key);
+  }
+
+  /**
+   * Helper function to clear the local override for a test, e.g. when
+   * resetting an assignment. Only the in-memory override is removed;
+   * removing the persisted value is the storage layer's job, as
+   * PersistentStorage has no remove operation. Without this, an override
+   * recorded by updateLocalVariant / setLocalOverrides keeps winning in
+   * development even after the persisted assignment is deleted.
+   * @param key the name of the test
+   */
+  clearLocalVariant<T extends keyof Tests>(key: T) {
+    this.testOverrides.delete(key);
+
+    this.notifyListeners();
+  }
+
+  /**
    * Helper function to update the locally stored value of a feature flag
    * @param name the name of the feature flag
    * @param value the value to override the feature flag with
@@ -687,11 +721,20 @@ export class Abby<
           ""
         );
 
-        const remoteConfigValue = remoteConfigStringToType({
-          remoteConfigType: this._cfg.remoteConfig[remoteConfigName],
-          stringifiedValue: cookieValue,
-        });
-        this.remoteConfigOverrides.set(remoteConfigName, remoteConfigValue);
+        // Skip stale overrides (key no longer configured) and malformed
+        // values instead of throwing: a leftover cookie must not abort
+        // init()/plugin installation.
+        const remoteConfigType = this._cfg.remoteConfig[remoteConfigName];
+        if (!remoteConfigType) return;
+        try {
+          const remoteConfigValue = remoteConfigStringToType({
+            remoteConfigType,
+            stringifiedValue: cookieValue,
+          });
+          this.remoteConfigOverrides.set(remoteConfigName, remoteConfigValue);
+        } catch {
+          // ignore malformed override value
+        }
       }
     });
   }
@@ -762,6 +805,11 @@ export class Abby<
         this.getTestVariant(testName as TestName)
       );
     });
+
+    // Notify so reactive wrappers refresh their state (e.g. an in-memory
+    // seeded variant stops winning once cookies are enabled) without
+    // needing a page reload.
+    this.notifyListeners();
   }
 
   /**
@@ -779,6 +827,8 @@ export class Abby<
         this.getTestVariant(testName as TestName)
       );
     });
+
+    this.notifyListeners();
   }
 
   updateUserProperties(
