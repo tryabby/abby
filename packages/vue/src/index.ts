@@ -31,12 +31,7 @@ import {
   TestStorageService,
 } from "./StorageService";
 
-export type {
-  ABConfig,
-  AbbyConfig,
-  AbbyDataResponse,
-  RemoteConfigValueString,
-};
+export type { ABConfig, AbbyConfig, AbbyDataResponse, RemoteConfigValueString };
 
 /**
  * Local (evaluated) project data, as returned by core's
@@ -161,10 +156,7 @@ export function createAbby<
   const FlagName extends string,
   const TestName extends string,
   const Tests extends Record<TestName, ABConfig>,
-  const RemoteConfig extends Record<
-    RemoteConfigName,
-    RemoteConfigValueString
-  >,
+  const RemoteConfig extends Record<RemoteConfigName, RemoteConfigValueString>,
   const RemoteConfigName extends Extract<keyof RemoteConfig, string>,
   const Environments extends Array<string> = Array<string>,
   const User extends Record<string, ValidatorType> = Record<
@@ -190,7 +182,87 @@ export function createAbby<
   Environments,
   User
 > {
-  const { abbyConfig, initialData, initialVariants } = options;
+  const { initialData, initialVariants } = options;
+
+  // Instance-local copy of the config: core mutates config.cookies
+  // (stored consent, enableCookies) and its tests record (weights,
+  // selectedVariant), so two plugin instances created from the same
+  // config object would otherwise change each other's selection. The
+  // same local copy is handed to core and used by every helper below;
+  // the caller's object is never mutated. Only the parts core writes
+  // to are cloned (functions like fetch / user validators are shared).
+  const abbyConfig: CreateAbbyOptions<
+    FlagName,
+    TestName,
+    Tests,
+    RemoteConfig,
+    RemoteConfigName,
+    Environments,
+    User
+  >["abbyConfig"] = {
+    ...options.abbyConfig,
+    environments: [...options.abbyConfig.environments] as Environments,
+    tests: options.abbyConfig.tests
+      ? (Object.fromEntries(
+          (
+            Object.entries(options.abbyConfig.tests) as Array<
+              [string, ABConfig]
+            >
+          ).map(([name, test]) => [
+            name,
+            { ...test, variants: [...test.variants] },
+          ])
+        ) as unknown as Tests)
+      : options.abbyConfig.tests,
+    flags: options.abbyConfig.flags
+      ? [...options.abbyConfig.flags]
+      : options.abbyConfig.flags,
+    remoteConfig: options.abbyConfig.remoteConfig
+      ? { ...options.abbyConfig.remoteConfig }
+      : options.abbyConfig.remoteConfig,
+    cookies: options.abbyConfig.cookies
+      ? { ...options.abbyConfig.cookies }
+      : options.abbyConfig.cookies,
+    settings: options.abbyConfig.settings
+      ? {
+          ...options.abbyConfig.settings,
+          flags: options.abbyConfig.settings.flags
+            ? { ...options.abbyConfig.settings.flags }
+            : options.abbyConfig.settings.flags,
+          remoteConfig: options.abbyConfig.settings.remoteConfig
+            ? { ...options.abbyConfig.settings.remoteConfig }
+            : options.abbyConfig.settings.remoteConfig,
+        }
+      : options.abbyConfig.settings,
+  };
+
+  // Apply any stored cookie consent before adopting initialVariants or
+  // evaluating initialData. Core reads consent in init() via
+  // setLocalOverrides(document.cookie), but adoption happens before
+  // init: without this, a stored opt-out with no assignment cookie yet
+  // would still get a variant cookie written during adoption. Read
+  // only the consent cookie here (exact name, no decoding that can
+  // throw): a stale/malformed override cookie must not abort plugin
+  // creation, and the remaining overrides are applied by core init().
+  if (typeof document !== "undefined") {
+    const consentName = `__abby__ab__${abbyConfig.projectId}_$_abcc_$`;
+    for (const part of document.cookie.split(";")) {
+      const trimmed = part.trim();
+      if (!trimmed.startsWith(`${consentName}=`)) continue;
+      const rawValue = trimmed.slice(consentName.length + 1);
+      let consentValue = rawValue;
+      try {
+        consentValue = decodeURIComponent(rawValue);
+      } catch {
+        // keep the raw value; anything but "true" means opted out
+      }
+      abbyConfig.cookies = {
+        ...abbyConfig.cookies,
+        disableByDefault: consentValue !== "true",
+      };
+      break;
+    }
+  }
 
   const testStorage = new TestStorageService();
   const flagStorage = new FlagStorageService();
@@ -235,16 +307,6 @@ export function createAbby<
   const projectData = ref<ProjectData>(emptyProjectData());
   const ready = ref<boolean>(false);
 
-  // Apply any stored cookie consent before adopting initialVariants or
-  // evaluating initialData. Core reads consent in init() via
-  // setLocalOverrides(document.cookie), but adoption happens before init:
-  // without this, a stored opt-out with no assignment cookie yet would
-  // still get a variant cookie written during adoption, and the opt-out
-  // applied afterwards would not remove it.
-  if (typeof document !== "undefined") {
-    abby.setLocalOverrides(document.cookie);
-  }
-
   // Server-selected variants adopted while cookies are disabled are kept
   // in memory only, never persisted. useAbby / getABTestValue /
   // getInitialVariants consult this map so hydration still matches the
@@ -263,6 +325,18 @@ export function createAbby<
     return seededVariants.value[name];
   };
 
+  // Single resolution order for every accessor: an explicit local
+  // override (__abby__.updateLocalVariant, never persisted while
+  // opted out) beats the adopted seed; the seed beats core's own pick
+  // while cookies are disabled; a persisted assignment beats possibly
+  // stale projectData (e.g. right after enableCookies()).
+  const resolvedVariant = (name: TestName): string =>
+    abby.getLocalVariant(name) ??
+    seededVariant(name) ??
+    testStorage.get(abbyConfig.projectId, name) ??
+    projectData.value.tests[name]?.selectedVariant ??
+    "";
+
   if (initialVariants) {
     // Adopt the server-selected variants before init() evaluates the data,
     // so getTestVariant() finds them persisted instead of rolling a new
@@ -276,8 +350,9 @@ export function createAbby<
     // opt-out or cookies.disableByDefault) nothing is persisted at all;
     // the selection lives in seededVariants for this page load only. Note
     // granting consent later via __abby__.enableCookies() persists core's
-    // own selection, not the seeded one, so consent should be settled
-    // before createAbby or the page reloaded after granting it.
+    // own selection, not the seeded one; core notifies subscribers, so
+    // the accessors refresh to the persisted selection without a reload,
+    // but the variant can flip at that point.
     for (const [name, variant] of Object.entries(initialVariants) as Array<
       [string, string | undefined]
     >) {
@@ -354,12 +429,13 @@ export function createAbby<
   ): { variant: ComputedRef<string>; onAct: () => void } => {
     const ctx = useAbbyContext();
 
-    const rawVariant = computed<string>(
-      () =>
-        seededVariant(name) ??
-        ctx.projectData.value.tests[name]?.selectedVariant ??
-        ""
-    );
+    const rawVariant = computed<string>(() => {
+      // Touch the reactive sources resolvedVariant reads indirectly
+      // (projectData via ctx, seededVariants) so core notifications
+      // (updateLocalVariant, enableCookies, ...) recompute this.
+      void ctx.projectData.value;
+      return resolvedVariant(name);
+    });
 
     const variant = computed<string>(() => {
       const selected = rawVariant.value;
@@ -409,7 +485,13 @@ export function createAbby<
   const useFeatureFlag = (name: FlagName): ComputedRef<boolean> => {
     const ctx = useAbbyContext();
     return computed<boolean>(
-      () => ctx.projectData.value.flags[name]?.value ?? false
+      () =>
+        // Entry missing (not loaded yet, or absent from the response):
+        // fall back to core, which knows fallbackValues / defaultValue /
+        // dev overrides, instead of hard-coding false.
+        ctx.projectData.value.flags[name]?.value ??
+        abby.getFeatureFlag(name) ??
+        false
     );
   };
 
@@ -424,11 +506,9 @@ export function createAbby<
       // so the declared non-nullable type holds from the first render.
       // (Seeding from abby.getProjectData() instead would also select test
       // variants before their weights arrive.)
-      return (entry
-        ? entry.value
-        : coreRemoteConfigValue(name)) as RemoteConfigValueStringToType<
-        RemoteConfig[K]
-      >;
+      return (
+        entry ? entry.value : coreRemoteConfigValue(name)
+      ) as RemoteConfigValueStringToType<RemoteConfig[K]>;
     });
   };
 
@@ -436,9 +516,14 @@ export function createAbby<
     const ctx = useAbbyContext();
     return computed<Record<FlagName, boolean>>(() => {
       const out = {} as Record<FlagName, boolean>;
-      for (const [key, entry] of Object.entries(
-        ctx.projectData.value.flags
-      )) {
+      // Configured flags are present from the start (core fallback when
+      // the response has no entry for them, including an empty flags
+      // response), then loaded entries take over.
+      for (const key of abbyConfig.flags ?? []) {
+        const entry = ctx.projectData.value.flags[key];
+        out[key] = entry ? entry.value : (abby.getFeatureFlag(key) ?? false);
+      }
+      for (const [key, entry] of Object.entries(ctx.projectData.value.flags)) {
         out[key as FlagName] = entry.value;
       }
       return out;
@@ -469,29 +554,31 @@ export function createAbby<
   };
 
   const getFeatureFlagValue = (name: FlagName): boolean =>
-    projectData.value.flags[name]?.value ?? false;
+    projectData.value.flags[name]?.value ?? abby.getFeatureFlag(name) ?? false;
 
   const getRemoteConfig = <K extends RemoteConfigName>(
     name: K
   ): RemoteConfigValueStringToType<RemoteConfig[K]> => {
     const entry = projectData.value.remoteConfig[name];
     // Same core-default fallback as useRemoteConfig while data loads.
-    return (entry
-      ? entry.value
-      : coreRemoteConfigValue(name)) as RemoteConfigValueStringToType<
-      RemoteConfig[K]
-    >;
+    return (
+      entry ? entry.value : coreRemoteConfigValue(name)
+    ) as RemoteConfigValueStringToType<RemoteConfig[K]>;
   };
 
-  const getABTestValue = (name: TestName): string =>
-    seededVariant(name) ??
-    projectData.value.tests[name]?.selectedVariant ??
-    "";
+  const getABTestValue = (name: TestName): string => resolvedVariant(name);
 
   const getInitialVariants = (): Partial<Record<TestName, string>> => {
     const out: Partial<Record<TestName, string>> = {};
-    for (const [name, test] of Object.entries(projectData.value.tests)) {
-      const selected = seededVariant(name as TestName) ?? test.selectedVariant;
+    // Enumerate seeded tests as well as loaded ones: a seeded variant
+    // must be serializable even when projectData has no entry for the
+    // test yet (empty/partial response, data not loaded).
+    const names = new Set<string>([
+      ...Object.keys(seededVariants.value),
+      ...Object.keys(projectData.value.tests),
+    ]);
+    for (const name of names) {
+      const selected = resolvedVariant(name as TestName);
       if (selected) {
         out[name as TestName] = selected;
       }

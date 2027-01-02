@@ -32,6 +32,7 @@ vi.mock("@tryabby/core", () => {
     getProjectData = getProjectDataMock;
     setLocalOverrides = vi.fn();
     clearLocalVariant = vi.fn();
+    getLocalVariant = vi.fn();
     init = initMock;
     loadProjectData = loadProjectDataMock;
     subscribe = subscribeMock;

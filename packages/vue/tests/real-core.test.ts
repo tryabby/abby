@@ -257,4 +257,194 @@ describe("@tryabby/vue with real @tryabby/core", () => {
     expect(["a", "b"]).toContain(abby.getABTestValue("hero"));
     expect(document.cookie).not.toContain("not-a-variant");
   });
+
+  it("explicit updateLocalVariant override beats the adopted seed", async () => {
+    // Opted out, core's own pick is "a" (weights [1,0,0]), seed is "b",
+    // explicit override is "c": all three layers are distinguishable.
+    document.cookie = "__abby__ab__proj_real_$_abcc_$=false; path=/";
+    const abby = createAbby({
+      abbyConfig: {
+        ...config,
+        tests: { hero: { variants: ["a", "b", "c"] } },
+        cookies: {},
+      },
+      initialData: {
+        ...initialData,
+        tests: [{ name: "hero", weights: [1, 0, 0] }],
+      },
+      initialVariants: { hero: "b" },
+    });
+    let result: any;
+    const app = createApp(
+      defineComponent({
+        setup() {
+          result = abby.useAbby("hero");
+          return () => h("div");
+        },
+      })
+    );
+    app.use(abby);
+    app.mount(document.createElement("div"));
+    expect(result.variant.value).toBe("b");
+
+    // An ordinary core sync (flag update) keeps the seed.
+    abby.__abby__.updateFlag("newFeature", false);
+    await nextTick();
+    expect(result.variant.value).toBe("b");
+    expect(abby.getABTestValue("hero")).toBe("b");
+
+    // An explicit override wins everywhere, still without persisting
+    // anything for the opted-out visitor.
+    abby.__abby__.updateLocalVariant("hero", "c");
+    await nextTick();
+    expect(result.variant.value).toBe("c");
+    expect(abby.getABTestValue("hero")).toBe("c");
+    expect(abby.getInitialVariants()).toEqual({ hero: "c" });
+    expect(document.cookie).not.toContain("__abby__ab__proj_real_hero=");
+    app.unmount();
+  });
+
+  it("stale or malformed override cookies do not abort creation", () => {
+    document.cookie = "__abby__ab__proj_real_$_abcc_$=false; path=/";
+    // Remote-config override for a key that is no longer configured,
+    // a malformed JSON value for a configured JSON key, and a cookie
+    // whose value is not valid %-encoding.
+    document.cookie = "__abby__rc__proj_real_removedKey=whatever; path=/";
+    document.cookie = "__abby__rc__proj_real_opts=not-json; path=/";
+    document.cookie = "broken=%E0%A4%A; path=/";
+    let abby: any;
+    expect(() => {
+      abby = createAbby({
+        abbyConfig: {
+          ...config,
+          remoteConfig: { title: "String" as const, opts: "JSON" as const },
+          cookies: {},
+        },
+        initialData: {
+          ...initialData,
+          tests: [{ name: "hero", weights: [1, 0] }],
+        },
+        initialVariants: { hero: "b" },
+      });
+    }).not.toThrow();
+    // Early opt-out was still applied: seed kept in memory, no cookie.
+    expect(abby!.getABTestValue("hero")).toBe("b");
+    expect(document.cookie).not.toContain("__abby__ab__proj_real_hero=");
+  });
+
+  it("getInitialVariants includes a seed before project data loads", () => {
+    document.cookie = "__abby__ab__proj_real_$_abcc_$=false; path=/";
+    const abby = createAbby({
+      abbyConfig: { ...config, cookies: {} },
+      initialVariants: { hero: "b" },
+    });
+    expect(abby.getInitialVariants()).toEqual({ hero: "b" });
+    expect(abby.getABTestValue("hero")).toBe("b");
+  });
+
+  it("enableCookies refreshes accessors without a reload", async () => {
+    document.cookie = "__abby__ab__proj_real_$_abcc_$=false; path=/";
+    const abby = createAbby({
+      abbyConfig: { ...config, cookies: {} },
+      initialData: {
+        ...initialData,
+        tests: [{ name: "hero", weights: [1, 0] }],
+      },
+      initialVariants: { hero: "b" },
+    });
+    let result: any;
+    const app = createApp(
+      defineComponent({
+        setup() {
+          result = abby.useAbby("hero");
+          return () => h("div");
+        },
+      })
+    );
+    app.use(abby);
+    app.mount(document.createElement("div"));
+    expect(result.variant.value).toBe("b");
+    expect(abby.getABTestValue("hero")).toBe("b");
+
+    abby.__abby__.enableCookies();
+    await nextTick();
+    // Core persists its own pick ("a"); both accessors agree on it now.
+    expect(document.cookie).toContain("__abby__ab__proj_real_hero=a");
+    expect(result.variant.value).toBe("a");
+    expect(abby.getABTestValue("hero")).toBe("a");
+    expect(abby.getInitialVariants()).toEqual({ hero: "a" });
+    app.unmount();
+  });
+
+  it("feature flag accessors fall back to core when the entry is missing", () => {
+    const abby = createAbby({
+      abbyConfig: {
+        ...config,
+        settings: { flags: { fallbackValues: { newFeature: true } } },
+      },
+      // Empty flags response: no entry for newFeature at all.
+      initialData: {
+        tests: [{ name: "hero", weights: [1, 0] }],
+        flags: [],
+        remoteConfig: [],
+      },
+    });
+    expect(abby.getFeatureFlagValue("newFeature")).toBe(true);
+
+    let flag: any;
+    let flags: any;
+    const app = createApp(
+      defineComponent({
+        setup() {
+          flag = abby.useFeatureFlag("newFeature");
+          flags = abby.useFeatureFlags();
+          return () => h("div");
+        },
+      })
+    );
+    app.use(abby);
+    app.mount(document.createElement("div"));
+    expect(flag.value).toBe(true);
+    expect(flags.value).toEqual({ newFeature: true });
+    app.unmount();
+  });
+
+  it("instances sharing one config object do not mutate each other", () => {
+    const shared = {
+      projectId: "proj_real",
+      currentEnvironment: "production",
+      environments: ["development", "production"],
+      tests: { hero: { variants: ["a", "b"] } },
+      flags: ["newFeature"],
+      remoteConfig: { title: "String" as const },
+      cookies: { disableByDefault: true },
+    };
+    const data = {
+      ...initialData,
+      tests: [{ name: "hero", weights: [1, 0] }],
+    };
+    const first = createAbby({
+      abbyConfig: shared,
+      initialData: data,
+      initialVariants: { hero: "b" },
+    });
+    const second = createAbby({
+      abbyConfig: shared,
+      initialData: data,
+      initialVariants: { hero: "b" },
+    });
+    expect(first.getABTestValue("hero")).toBe("b");
+    expect(second.getABTestValue("hero")).toBe("b");
+
+    first.__abby__.enableCookies();
+    expect(first.getABTestValue("hero")).toBe("a");
+    // The caller's config and the other instance are untouched.
+    expect(shared.cookies.disableByDefault).toBe(true);
+    expect(shared.tests.hero).toEqual({ variants: ["a", "b"] });
+    expect(second.__abby__.getConfig().cookies?.disableByDefault).toBe(true);
+    // With the persisted cookie gone, the second instance still serves
+    // its in-memory seed instead of core's pick.
+    clearCookies();
+    expect(second.getABTestValue("hero")).toBe("b");
+  });
 });
